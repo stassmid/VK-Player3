@@ -44,26 +44,26 @@ jobs:
             "info" : { "version" : 1, "author" : "xcode" }
           }
           EOF
-          
+
           cat > generate_icon.swift << 'EOF'
           import Foundation
           import CoreGraphics
           import ImageIO
-          
+
           func createIcon(size: CGFloat) -> CGImage? {
               let width = Int(size)
               let height = Int(size)
               let colorSpace = CGColorSpaceCreateDeviceRGB()
               guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-              
+
               let colors = [CGColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1.0), CGColor(red: 0.2, green: 0.0, blue: 0.4, alpha: 1.0)] as CFArray
               if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 1.0]) {
                   context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 0), end: CGPoint(x: size, y: size), options: [])
               }
-              
+
               return context.makeImage()
           }
-          
+
           let sizes: [CGFloat] = [40, 58, 60, 80, 87, 120, 180, 1024]
           for s in sizes {
               if let img = createIcon(size: s) {
@@ -81,427 +81,423 @@ jobs:
           set -e
           mkdir -p App/Sources
 
-          # ============================================================
-          # PROJECT.YML (XcodeGen config)
-          # ============================================================
           cat > App/project.yml << 'XEOF'
           name: VKMusicNative
           options:
-            bundleIdPrefix: com.stas
-            minimumXcodeGenVersion: "2.0"
+            bundleIdPrefix: com.vkmusic
+            deploymentTarget:
+              iOS: "15.0"
+            xcodeVersion: "16.0"
           settings:
-            base:
-              SWIFT_VERSION: "5.9"
-              IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+            SWIFT_VERSION: "5.9"
+            IPHONEOS_DEPLOYMENT_TARGET: "15.0"
           targets:
             VKMusicNative:
               type: application
               platform: iOS
-              deploymentTarget: "15.0"
-              sources: [Sources, Images.xcassets]
+              sources: [Sources]
+              resources:
+                - Images.xcassets
               settings:
                 base:
-                  INFOPLIST_FILE: Info.plist
-                  PRODUCT_BUNDLE_IDENTIFIER: com.stas.VKMusicNative
+                  SWIFT_VERSION: "5.9"
+                  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+                  PRODUCT_BUNDLE_IDENTIFIER: com.vkmusic.VKMusicNative
+                  MARKETING_VERSION: "1.0"
+                  CURRENT_PROJECT_VERSION: "1"
+                  TARGETED_DEVICE_FAMILY: "1,2"
+                  INFOPLIST_KEY_UILaunchScreen_Generation: YES
+                  INFOPLIST_KEY_UIBackgroundModes: "audio"
+                  ENABLE_PREVIEWS: YES
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  DEVELOPMENT_TEAM: ""
               info:
                 path: Info.plist
                 properties:
-                  CFBundleName: "VK Music"
-                  CFBundleDisplayName: "VK Music"
-                  CFBundleShortVersionString: "2.0"
+                  CFBundleDisplayName: VK Music
+                  CFBundleShortVersionString: "1.0"
                   CFBundleVersion: "1"
-                  UILaunchStoryboardName: LaunchScreen
                   UIBackgroundModes: [audio]
-                  NSAppTransportSecurity:
-                    NSAllowsArbitraryLoads: true
-                  UISupportedInterfaceOrientations:
-                    - UIInterfaceOrientationPortrait
-                  UIStatusBarStyle: UIStatusBarStyleLightContent
-                  UIViewControllerBasedStatusBarAppearance: false
-                  UIApplicationSupportsIndirectInputEvents: true
+                  UILaunchScreen: {}
           XEOF
 
-          # ============================================================
-          # 1. APP ENTRY POINT
-          # ============================================================
           cat > App/Sources/VKMusicApp.swift << 'XEOF'
           import SwiftUI
-          import AVFoundation
 
           @main
           struct VKMusicApp: App {
-              @StateObject private var player = PlayerManager()
-              @StateObject private var cache = CacheManager()
-
-              init() {
-                  do {
-                      try AVAudioSession.sharedInstance().setCategory(
-                          .playback,
-                          mode: .default,
-                          options: [.allowBluetooth, .allowAirPlay]
-                      )
-                      try AVAudioSession.sharedInstance().setActive(true)
-                  } catch {
-                      print("AVAudioSession error: \(error)")
-                  }
-                  let appearance = UITabBarAppearance()
-                  appearance.configureWithOpaqueBackground()
-                  appearance.backgroundColor = UIColor.black
-                  UITabBar.appearance().standardAppearance = appearance
-                  if #available(iOS 15.0, *) {
-                      UITabBar.appearance().scrollEdgeAppearance = appearance
-                  }
-              }
+              @StateObject private var playerManager = PlayerManager()
+              @StateObject private var apiService = APIService()
 
               var body: some Scene {
                   WindowGroup {
                       MainView()
-                          .environmentObject(player)
-                          .environmentObject(cache)
-                          .preferredColorScheme(.dark)
+                          .environmentObject(playerManager)
+                          .environmentObject(apiService)
                   }
               }
           }
           XEOF
 
-          # ============================================================
-          # 2. DATA MODELS
-          # ============================================================
           cat > App/Sources/Models.swift << 'XEOF'
           import Foundation
 
-          struct Track: Codable, Identifiable, Equatable, Hashable {
+          struct Track: Identifiable, Codable {
               let id: Int
-              let owner_id: Int
               let title: String
               let artist: String
               let url: String
               let cover: String
+              let duration: Int
 
               var uniqueKey: String {
-                  return "\(owner_id)_\(id)"
+                  "\(id)_\(title)_\(artist)"
               }
+          }
 
+          extension Track: Equatable {
               static func == (lhs: Track, rhs: Track) -> Bool {
-                  return lhs.owner_id == rhs.owner_id && lhs.id == rhs.id
+                  lhs.id == rhs.id
               }
+          }
 
+          extension Track: Hashable {
               func hash(into hasher: inout Hasher) {
-                  hasher.combine(owner_id)
                   hasher.combine(id)
               }
           }
 
-          struct Playlist: Codable, Identifiable, Hashable {
+          struct Playlist: Identifiable {
               let id: Int
-              let owner_id: Int
               let title: String
               let cover: String
-              let access_key: String
+              let description: String
+              var tracks: [Track]
           }
 
-          struct TrackListResponse: Codable {
-              let status: String
-              let data: [Track]?
+          struct VKAudioSearchResponse: Codable {
+              let response: VKAudioSearchResponseData?
           }
 
-          struct PlaylistListResponse: Codable {
-              let status: String
-              let data: [Playlist]?
+          struct VKAudioSearchResponseData: Codable {
+              let items: [Track]?
+              let count: Int?
+          }
+
+          struct VKAudioGetResponse: Codable {
+              let response: VKAudioGetResponseData?
+          }
+
+          struct VKAudioGetResponseData: Codable {
+              let items: [Track]?
+              let count: Int?
+          }
+
+          struct VKPlaylistResponse: Codable {
+              let response: VKPlaylistResponseData?
+          }
+
+          struct VKPlaylistResponseData: Codable {
+              let items: [VKPlaylistItem]?
+          }
+
+          struct VKPlaylistItem: Codable, Identifiable {
+              let id: Int
+              let title: String?
+              let description: String?
+              let photo: VKPlaylistPhoto?
+              let count: Int?
+          }
+
+          struct VKPlaylistPhoto: Codable {
+              let photo_300: String?
+              let photo_600: String?
+          }
+
+          struct VKErrorResponse: Codable {
+              let error: VKErrorDetail?
+          }
+
+          struct VKErrorDetail: Codable {
+              let error_code: Int?
+              let error_msg: String?
           }
           XEOF
 
-          # ============================================================
-          # 3. API SERVICE
-          # ============================================================
           cat > App/Sources/APIService.swift << 'XEOF'
           import Foundation
 
-          final class APIService {
-              static let shared = APIService()
-              private init() {}
+          class APIService: ObservableObject {
+              @Published var popularTracks: [Track] = []
+              @Published var myTracks: [Track] = []
+              @Published var playlists: [Playlist] = []
+              @Published var searchResults: [Track] = []
+              @Published var isLoading: Bool = false
+              @Published var errorMessage: String?
 
-              private let baseURL = "https://kbgov.kz/12/api.php"
+              private let baseURL = "https://api.vk.com/method"
+              private let apiVersion = "5.131"
+              var accessToken: String = ""
 
-              func fetchMyMusic(offset: Int = 0, count: Int = 100) async throws -> [Track] {
-                  let urlString = "\(baseURL)?action=my_music&offset=\(offset)&count=\(count)"
-                  guard let url = URL(string: urlString) else { return [] }
-                  let (data, _) = try await URLSession.shared.data(from: url)
-                  let response = try JSONDecoder().decode(TrackListResponse.self, from: data)
-                  return response.data ?? []
+              init() {}
+
+              func setAccessToken(_ token: String) {
+                  self.accessToken = token
               }
 
-              func searchTracks(query: String) async throws -> [Track] {
-                  let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                  let urlString = "\(baseURL)?action=search&q=\(encoded)"
-                  guard let url = URL(string: urlString) else { return [] }
-                  let (data, _) = try await URLSession.shared.data(from: url)
-                  let response = try JSONDecoder().decode(TrackListResponse.self, from: data)
-                  return response.data ?? []
-              }
+              private func makeRequest<T: Decodable>(endpoint: String, params: [String: String] = [:]) async throws -> T {
+                  var components = URLComponents(string: "\(baseURL)/\(endpoint)")!
+                  var queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+                  queryItems.append(URLQueryItem(name: "access_token", value: accessToken))
+                  queryItems.append(URLQueryItem(name: "v", value: apiVersion))
+                  components.queryItems = queryItems
 
-              func fetchVKMix() async throws -> [Track] {
-                  let urlString = "\(baseURL)?action=vkmix"
-                  guard let url = URL(string: urlString) else { return [] }
-                  let (data, _) = try await URLSession.shared.data(from: url)
-                  let response = try JSONDecoder().decode(TrackListResponse.self, from: data)
-                  return response.data ?? []
-              }
-
-              func fetchPlaylists() async throws -> [Playlist] {
-                  let urlString = "\(baseURL)?action=playlists"
-                  guard let url = URL(string: urlString) else { return [] }
-                  let (data, _) = try await URLSession.shared.data(from: url)
-                  let response = try JSONDecoder().decode(PlaylistListResponse.self, from: data)
-                  return response.data ?? []
-              }
-
-              func fetchPlaylistTracks(albumId: Int, ownerId: Int, accessKey: String = "") async throws -> [Track] {
-                  var urlString = "\(baseURL)?action=playlist_tracks&album_id=\(albumId)&owner_id=\(ownerId)"
-                  if !accessKey.isEmpty {
-                      urlString += "&access_key=\(accessKey)"
+                  guard let url = components.url else {
+                      throw APIError.invalidURL
                   }
-                  guard let url = URL(string: urlString) else { return [] }
-                  let (data, _) = try await URLSession.shared.data(from: url)
-                  let response = try JSONDecoder().decode(TrackListResponse.self, from: data)
-                  return response.data ?? []
+
+                  let (data, response) = try await URLSession.shared.data(from: url)
+
+                  guard let httpResponse = response as? HTTPURLResponse,
+                        (200...299).contains(httpResponse.statusCode) else {
+                      throw APIError.httpError
+                  }
+
+                  // Check for VK API errors
+                  if let errorResponse = try? JSONDecoder().decode(VKErrorResponse.self, from: data),
+                     let error = errorResponse.error {
+                      throw APIError.vkError(error.error_msg ?? "Unknown VK API error (code: \(error.error_code ?? 0))")
+                  }
+
+                  return try JSONDecoder().decode(T.self, from: data)
               }
 
-              func deleteTrack(id: Int, ownerId: Int) async -> Bool {
-                  let urlString = "\(baseURL)?action=delete&id=\(id)&owner_id=\(ownerId)"
-                  guard let url = URL(string: urlString) else { return false }
+              func search(query: String) async {
+                  guard !query.isEmpty else {
+                      await MainActor.run { searchResults = [] }
+                      return
+                  }
+
+                  await MainActor.run { isLoading = true }
+                  defer {
+                      Task { @MainActor in isLoading = false }
+                  }
+
                   do {
-                      let (_, response) = try await URLSession.shared.data(from: url)
-                      return (response as? HTTPURLResponse)?.statusCode == 200
-                  } catch { return false }
+                      let response: VKAudioSearchResponse = try await makeRequest(
+                          endpoint: "audio.search",
+                          params: ["q": query, "count": "30"]
+                      )
+                      await MainActor.run {
+                          self.searchResults = response.response?.items ?? []
+                      }
+                  } catch {
+                      await MainActor.run {
+                          self.errorMessage = error.localizedDescription
+                      }
+                  }
               }
 
-              func addTrack(id: Int, ownerId: Int) async -> Bool {
-                  let urlString = "\(baseURL)?action=add&id=\(id)&owner_id=\(ownerId)"
-                  guard let url = URL(string: urlString) else { return false }
+              func getMyMusic() async {
+                  await MainActor.run { isLoading = true }
+                  defer {
+                      Task { @MainActor in isLoading = false }
+                  }
+
                   do {
-                      let (_, response) = try await URLSession.shared.data(from: url)
-                      return (response as? HTTPURLResponse)?.statusCode == 200
-                  } catch { return false }
+                      let response: VKAudioGetResponse = try await makeRequest(
+                          endpoint: "audio.get",
+                          params: ["count": "50"]
+                      )
+                      await MainActor.run {
+                          self.myTracks = response.response?.items ?? []
+                      }
+                  } catch {
+                      await MainActor.run {
+                          self.errorMessage = error.localizedDescription
+                      }
+                  }
               }
 
-              func addToPlaylist(audioId: Int, audioOwnerId: Int, playlistId: Int, playlistOwnerId: Int) async {
-                  let urlString = "\(baseURL)?action=add_to_playlist&audio_id=\(audioId)&audio_owner_id=\(audioOwnerId)&playlist_id=\(playlistId)&playlist_owner_id=\(playlistOwnerId)"
-                  guard let url = URL(string: urlString) else { return }
-                  _ = try? await URLSession.shared.data(from: url)
+              func getPopular() async {
+                  await MainActor.run { isLoading = true }
+                  defer {
+                      Task { @MainActor in isLoading = false }
+                  }
+
+                  do {
+                      let response: VKAudioGetResponse = try await makeRequest(
+                          endpoint: "audio.getPopular",
+                          params: ["count": "30"]
+                      )
+                      await MainActor.run {
+                          self.popularTracks = response.response?.items ?? []
+                      }
+                  } catch {
+                      await MainActor.run {
+                          self.errorMessage = error.localizedDescription
+                      }
+                  }
+              }
+
+              func getRecommendations() async -> [Track] {
+                  do {
+                      let response: VKAudioGetResponse = try await makeRequest(
+                          endpoint: "audio.getRecommendations",
+                          params: ["count": "30"]
+                      )
+                      return response.response?.items ?? []
+                  } catch {
+                      return []
+                  }
+              }
+
+              func getPlaylists() async {
+                  do {
+                      let response: VKPlaylistResponse = try await makeRequest(
+                          endpoint: "audio.getPlaylists",
+                          params: ["count": "20"]
+                      )
+                      let items = response.response?.items ?? []
+                      await MainActor.run {
+                          self.playlists = items.compactMap { item in
+                              guard let title = item.title else { return nil }
+                              let cover = item.photo?.photo_600 ?? item.photo?.photo_300 ?? ""
+                              return Playlist(
+                                  id: item.id,
+                                  title: title,
+                                  cover: cover,
+                                  description: item.description ?? "",
+                                  tracks: []
+                              )
+                          }
+                      }
+                  } catch {
+                      await MainActor.run {
+                          self.errorMessage = error.localizedDescription
+                      }
+                  }
+              }
+
+              func getPlaylistTracks(playlistId: Int) async -> [Track] {
+                  do {
+                      let response: VKAudioGetResponse = try await makeRequest(
+                          endpoint: "audio.get",
+                          params: ["playlist_id": String(playlistId), "count": "50"]
+                      )
+                      return response.response?.items ?? []
+                  } catch {
+                      return []
+                  }
+              }
+          }
+
+          enum APIError: LocalizedError {
+              case invalidURL
+              case httpError
+              case vkError(String)
+              case decodingError
+
+              var errorDescription: String? {
+                  switch self {
+                  case .invalidURL: return "Invalid URL"
+                  case .httpError: return "HTTP error"
+                  case .vkError(let msg): return "VK API: \(msg)"
+                  case .decodingError: return "Decoding error"
+                  }
               }
           }
           XEOF
 
-          # ============================================================
-          # 4. CACHE MANAGER
-          # ============================================================
           cat > App/Sources/CacheManager.swift << 'XEOF'
           import Foundation
-          import UIKit
 
-          final class CacheManager: ObservableObject {
-              @Published var cachedIDs: Set<String> = []
-              @Published var myMusicIDs: Set<String> = []
-              
-              @Published var isDownloading: Bool = false
-              @Published var progressDone: Int = 0
-              @Published var progressTotal: Int = 0
+          class CacheManager {
+              static let shared = CacheManager()
 
-              private let fm = FileManager.default
-              private var musicDir: URL {
-                  let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                  return docs.appendingPathComponent("CachedMusic", isDirectory: true)
+              private let fileManager = FileManager.default
+              private let cacheDirectoryName = "CachedMusic"
+
+              private var cacheDirectory: URL {
+                  let docsDir = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                  return docsDir.appendingPathComponent(cacheDirectoryName)
               }
 
-              init() {
-                  try? fm.createDirectory(at: musicDir, withIntermediateDirectories: true)
-                  if let saved = UserDefaults.standard.array(forKey: "cachedIDs") as? [String] {
-                      cachedIDs = Set(saved)
-                  }
-                  if let savedMyMusic = UserDefaults.standard.array(forKey: "myMusicIDs") as? [String] {
-                      myMusicIDs = Set(savedMyMusic)
+              private init() {
+                  createCacheDirectoryIfNeeded()
+              }
+
+              private func createCacheDirectoryIfNeeded() {
+                  if !fileManager.fileExists(atPath: cacheDirectory.path) {
+                      try? fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
                   }
               }
 
-              private func persistCachedIDs() {
-                  UserDefaults.standard.set(Array(cachedIDs), forKey: "cachedIDs")
-              }
-              
-              private func persistMyMusicIDs() {
-                  UserDefaults.standard.set(Array(myMusicIDs), forKey: "myMusicIDs")
+              func isCached(track: Track) -> Bool {
+                  let fileURL = cacheDirectory.appendingPathComponent("\(track.uniqueKey).mp3")
+                  return fileManager.fileExists(atPath: fileURL.path)
               }
 
-              func isDownloaded(_ track: Track) -> Bool {
-                  return cachedIDs.contains(track.uniqueKey) && fm.fileExists(atPath: localURL(for: track).path)
+              func getCachedFileURL(track: Track) -> URL? {
+                  let fileURL = cacheDirectory.appendingPathComponent("\(track.uniqueKey).mp3")
+                  return fileManager.fileExists(atPath: fileURL.path) ? fileURL : nil
               }
 
-              func localURL(for track: Track) -> URL {
-                  return musicDir.appendingPathComponent("\(track.uniqueKey).mp3")
-              }
-
-              func saveTrackMeta(_ track: Track) {
-                  var list = loadTracksMeta()
-                  if !list.contains(where: { $0.uniqueKey == track.uniqueKey }) {
-                      list.append(track)
-                      if let encoded = try? JSONEncoder().encode(list) {
-                          UserDefaults.standard.set(encoded, forKey: "cachedTracksMeta")
-                      }
-                  }
-              }
-
-              func loadTracksMeta() -> [Track] {
-                  guard let data = UserDefaults.standard.data(forKey: "cachedTracksMeta"),
-                        let tracks = try? JSONDecoder().decode([Track].self, from: data) else {
-                      return []
-                  }
-                  return tracks
-              }
-
-              func saveMyMusicOrder(_ tracks: [Track]) {
-                  if let encoded = try? JSONEncoder().encode(tracks) {
-                      UserDefaults.standard.set(encoded, forKey: "myMusicOrder")
-                  }
-                  myMusicIDs = Set(tracks.map { $0.uniqueKey })
-                  persistMyMusicIDs()
-              }
-              
-              func addToMyMusic(track: Track) {
-                  myMusicIDs.insert(track.uniqueKey)
-                  persistMyMusicIDs()
-              }
-              
-              func removeFromMyMusic(track: Track) {
-                  myMusicIDs.remove(track.uniqueKey)
-                  persistMyMusicIDs()
-              }
-
-              func getMyMusicOrder() -> [Track] {
-                  guard let data = UserDefaults.standard.data(forKey: "myMusicOrder"),
-                        let tracks = try? JSONDecoder().decode([Track].self, from: data) else {
-                      return []
-                  }
-                  return tracks
-              }
-
-              func getCachedTracksInOrder() -> [Track] {
-                  let order = getMyMusicOrder()
-                  if !order.isEmpty {
-                      return order.filter { isDownloaded($0) }
-                  }
-                  return loadTracksMeta().filter { isDownloaded($0) }
-              }
-
-              func download(track: Track) async -> Bool {
-                  guard !isDownloaded(track) else { return true }
-                  guard let remoteURL = URL(string: track.url) else { return false }
+              func cacheTrack(track: Track, from sourceURL: URL) async -> URL? {
                   do {
-                      let (tempURL, _) = try await URLSession.shared.download(from: remoteURL)
-                      let dest = localURL(for: track)
-                      if fm.fileExists(atPath: dest.path) {
-                          try fm.removeItem(at: dest)
+                      let (tempURL, _) = try await URLSession.shared.download(from: sourceURL)
+                      let destURL = cacheDirectory.appendingPathComponent("\(track.uniqueKey).mp3")
+                      if fileManager.fileExists(atPath: destURL.path) {
+                          try fileManager.removeItem(at: destURL)
                       }
-                      try fm.moveItem(at: tempURL, to: dest)
-                      await MainActor.run {
-                          cachedIDs.insert(track.uniqueKey)
-                          persistCachedIDs()
-                          saveTrackMeta(track)
-                      }
-                      return true
+                      try fileManager.moveItem(at: tempURL, to: destURL)
+                      return destURL
                   } catch {
-                      print("Download error: \(error)")
-                      return false
+                      return nil
                   }
               }
 
-              func syncNewTracks(from tracks: [Track]) async -> Int {
-                  let toDownload = tracks.filter { !isDownloaded($0) }
-                  guard !toDownload.isEmpty else { return 0 }
-
-                  await MainActor.run {
-                      isDownloading = true
-                      progressDone = 0
-                      progressTotal = toDownload.count
+              func getCachedTracks() -> [Track] {
+                  guard let files = try? fileManager.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) else {
+                      return []
                   }
-
-                  var downloaded = 0
-                  for (index, track) in toDownload.enumerated() {
-                      let ok = await download(track: track)
-                      if ok { downloaded += 1 }
-                      await MainActor.run { progressDone = index + 1 }
+                  var tracks: [Track] = []
+                  for file in files where file.pathExtension == "mp3" {
+                      let key = file.deletingPathExtension().lastPathComponent
+                      let track = Track(id: key.hashValue, title: key, artist: "Cached", url: file.path, cover: "", duration: 0)
+                      tracks.append(track)
                   }
-
-                  await MainActor.run { isDownloading = false }
-                  return downloaded
+                  return tracks
               }
 
-              func downloadAllMyMusic() async -> Int {
-                  await MainActor.run {
-                      isDownloading = true
-                      progressDone = 0
-                      progressTotal = 0
-                  }
-
-                  var allTracks: [Track] = []
-                  var offset = 0
-                  let batchSize = 200
-
-                  while true {
-                      guard let batch = try? await APIService.shared.fetchMyMusic(offset: offset, count: batchSize) else { break }
-                      if batch.isEmpty { break }
-                      
-                      let newTracks = batch.filter { t in !allTracks.contains(where: { $0.uniqueKey == t.uniqueKey }) }
-                      allTracks.append(contentsOf: newTracks)
-                      offset += batchSize
-                  }
-
-                  await MainActor.run {
-                      saveMyMusicOrder(allTracks)
-                      progressTotal = allTracks.count
-                  }
-
-                  var downloaded = 0
-                  for (index, track) in allTracks.enumerated() {
-                      let ok = await download(track: track)
-                      if ok { downloaded += 1 }
-                      await MainActor.run { progressDone = index + 1 }
-                  }
-
-                  await MainActor.run { isDownloading = false }
-                  return downloaded
+              func clearCache() {
+                  try? fileManager.removeItem(at: cacheDirectory)
+                  createCacheDirectoryIfNeeded()
               }
 
-              func deleteCache(for track: Track) {
-                  try? fm.removeItem(at: localURL(for: track))
-                  cachedIDs.remove(track.uniqueKey)
-                  persistCachedIDs()
-                  var meta = loadTracksMeta()
-                  meta.removeAll { $0.uniqueKey == track.uniqueKey }
-                  if let encoded = try? JSONEncoder().encode(meta) {
-                      UserDefaults.standard.set(encoded, forKey: "cachedTracksMeta")
+              func cacheSizeInMB() -> Double {
+                  guard let files = try? fileManager.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: [.fileSizeKey]) else {
+                      return 0
                   }
-              }
-
-              func clearAllCache() {
-                  try? fm.removeItem(at: musicDir)
-                  try? fm.createDirectory(at: musicDir, withIntermediateDirectories: true)
-                  cachedIDs.removeAll()
-                  persistCachedIDs()
-                  UserDefaults.standard.removeObject(forKey: "cachedTracksMeta")
+                  var totalSize: Int = 0
+                  for file in files {
+                      if let attrs = try? file.attributesOfItem(atPath: file.path),
+                         let fileSize = attrs[.size] as? Int {
+                          totalSize += fileSize
+                      }
+                  }
+                  return Double(totalSize) / (1024.0 * 1024.0)
               }
           }
           XEOF
 
-          # ============================================================
-          # 5. PLAYER MANAGER (AVAudioEngine)
-          # ============================================================
           cat > App/Sources/PlayerManager.swift << 'XEOF'
           import Foundation
           import AVFoundation
           import MediaPlayer
           import UIKit
 
+          @MainActor
           final class PlayerManager: ObservableObject {
               @Published var currentTrack: Track?
               @Published var isPlaying: Bool = false
@@ -511,7 +507,7 @@ jobs:
               @Published var recentlyPlayed: [Track] = []
               @Published var searchHistory: [String] = []
               @Published var isVKMixPlaying: Bool = false
-              
+
               // Навигация
               @Published var activeTab: Int = 0
               @Published var injectedSearchQuery: String = ""
@@ -529,61 +525,61 @@ jobs:
               var queue: [Track] = []
               private var originalQueue: [Track] = []
               var currentIndex: Int = 0
-              
-              // Аудио компоненты (графы пересобираются динамически для избежания крашей)
-              private var engine = AVAudioEngine()
-              private var playerNode = AVAudioPlayerNode()
-              private var mixerNode = AVAudioMixerNode() // Безопасный конвертер
-              private var eqNode = AVAudioUnitEQ(numberOfBands: 5)
+
+              // ================================================================
+              // АУДИО КОМПОНЕНТЫ
+              // Каждый раз пересоздаём engine при новой загрузке, чтобы избежать
+              // format mismatch и крашей после engine.reset()
+              // ================================================================
+              private var engine: AVAudioEngine?
+              private var playerNode: AVAudioPlayerNode?
+              private var eqNode: AVAudioUnitEQ?
               private var audioFile: AVAudioFile?
-              
+
               private var timer: Timer?
               private var seekTimeOffset: Double = 0
               private var downloadTask: Task<Void, Never>?
               private var commandsRegistered: Bool = false
 
+              // Защита от бесконечного цикла при ошибке загрузки
+              private var consecutiveFailures: Int = 0
+              private let maxFailures: Int = 5
+
               init() {
                   loadRecentlyPlayed()
                   loadSearchHistory()
-                  
-                  engine.attach(playerNode)
-                  engine.attach(mixerNode)
-                  engine.attach(eqNode)
-                  
-                  let freqs: [Float] = [60, 230, 910, 3600, 14000]
-                  for i in 0..<5 {
-                      let band = eqNode.bands[i]
-                      band.filterType = .parametric
-                      band.frequency = freqs[i]
-                      band.bandwidth = 1.0
-                      band.bypass = false
-                  }
-                  
                   loadEQSettings()
                   registerRemoteCommands()
               }
-              
+
+              // MARK: - EQ
+
               func updateEQ(bandIndex: Int, gain: Float) {
                   eqBands[bandIndex] = gain
-                  eqNode.bands[bandIndex].gain = gain
+                  eqNode?.bands[bandIndex].gain = gain
                   UserDefaults.standard.set(eqBands, forKey: "eqBands")
               }
-              
+
               private func loadEQSettings() {
                   if let savedBands = UserDefaults.standard.array(forKey: "eqBands") as? [Float], savedBands.count == 5 {
                       eqBands = savedBands
-                      for i in 0..<5 {
-                          eqNode.bands[i].gain = savedBands[i]
-                      }
                   }
               }
+
+              private func applyEQSettings(to eq: AVAudioUnitEQ) {
+                  for i in 0..<5 {
+                      eq.bands[i].gain = eqBands[i]
+                  }
+              }
+
+              // MARK: - Playback Control
 
               func play(track: Track, in tracks: [Track], isVKMix: Bool = false) {
                   if track == currentTrack && queue == tracks {
                       togglePlay()
                       return
                   }
-                  
+
                   isVKMixPlaying = isVKMix
                   originalQueue = tracks
 
@@ -608,13 +604,14 @@ jobs:
               }
 
               func togglePlay() {
+                  guard let node = playerNode else { return }
                   if isPlaying {
-                      playerNode.pause()
-                      engine.pause()
+                      node.pause()
+                      engine?.pause()
                   } else {
                       try? AVAudioSession.sharedInstance().setActive(true)
-                      try? engine.start()
-                      playerNode.play()
+                      try? engine?.start()
+                      node.play()
                   }
                   isPlaying.toggle()
                   syncNowPlayingTime()
@@ -638,20 +635,20 @@ jobs:
               }
 
               func seek(to fraction: Double) {
-                  guard duration > 0, let file = audioFile else { return }
-                  
+                  guard duration > 0, let file = audioFile, let node = playerNode else { return }
+
                   let time = max(0, min(fraction * duration, duration - 0.5))
                   seekTimeOffset = time
-                  
+
                   let sampleRate = file.processingFormat.sampleRate
                   let startFrame = AVAudioFramePosition(time * sampleRate)
-                  let frameCount = AVAudioFrameCount(file.length) - AVAudioFrameCount(startFrame)
-                  
-                  playerNode.stop()
-                  
-                  if frameCount > 0 {
-                      playerNode.scheduleSegment(file, startingFrame: startFrame, frameCount: frameCount, at: nil)
-                      if isPlaying { playerNode.play() }
+                  let remainingFrames = AVAudioFrameCount(file.length) - AVAudioFrameCount(startFrame)
+
+                  node.stop()
+
+                  if remainingFrames > 0 {
+                      node.scheduleSegment(file, startingFrame: startFrame, frameCount: remainingFrames, at: nil)
+                      if isPlaying { node.play() }
                   } else {
                       handleTrackEnd()
                   }
@@ -679,6 +676,8 @@ jobs:
                   }
               }
 
+              // MARK: - Core Playback
+
               private func beginPlayback() {
                   guard currentIndex >= 0, currentIndex < queue.count else { return }
                   let track = queue[currentIndex]
@@ -686,44 +685,54 @@ jobs:
                   currentTime = 0
                   duration = 0
                   seekTimeOffset = 0
-                  
-                  // Полная остановка и освобождение старого файла для предотвращения крашей
-                  playerNode.stop()
-                  engine.stop()
-                  audioFile = nil 
-                  
+
+                  // Полная остановка предыдущего воспроизведения
+                  teardownEngine()
                   timer?.invalidate()
+                  timer = nil
                   downloadTask?.cancel()
+                  downloadTask = nil
 
                   let fm = FileManager.default
                   let docsDir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("CachedMusic")
                   let localFile = docsDir.appendingPathComponent("\(track.uniqueKey).mp3")
 
                   if fm.fileExists(atPath: localFile.path) {
-                      startEngine(url: localFile)
+                      // Файл в кеше — воспроизводим напрямую
+                      do {
+                          try buildEngineAndPlay(url: localFile)
+                      } catch {
+                          print("Local playback error: \(error)")
+                          handlePlaybackFailure()
+                      }
                   } else {
+                      // Скачиваем и воспроизводим
                       downloadTask = Task {
-                          guard let remoteURL = URL(string: track.url) else { return }
+                          guard let remoteURL = URL(string: track.url) else {
+                              handlePlaybackFailure()
+                              return
+                          }
                           do {
                               let (tempURL, _) = try await URLSession.shared.download(from: remoteURL)
-                              
-                              // Уникальное имя временного файла, чтобы избежать блокировки (Crash fix)
+
                               let safeTempName = "\(track.uniqueKey)_\(UUID().uuidString).mp3"
                               let dest = fm.temporaryDirectory.appendingPathComponent(safeTempName)
-                              
                               try fm.moveItem(at: tempURL, to: dest)
-                              
-                              if !Task.isCancelled {
-                                  await MainActor.run { 
-                                      // Проверяем, что юзер не успел переключить трек, пока мы качали
-                                      if self.currentTrack == track {
-                                          self.startEngine(url: dest) 
-                                      }
+
+                              guard !Task.isCancelled else { return }
+
+                              // Проверяем, что пользователь не переключил трек
+                              if self.currentTrack == track {
+                                  do {
+                                      try self.buildEngineAndPlay(url: dest)
+                                  } catch {
+                                      print("Streaming playback error: \(error)")
+                                      self.handlePlaybackFailure()
                                   }
                               }
                           } catch {
                               print("Playback download error: \(error)")
-                              DispatchQueue.main.async { self.nextTrack() }
+                              self.handlePlaybackFailure()
                           }
                       }
                   }
@@ -731,63 +740,142 @@ jobs:
                   addToRecentlyPlayed(track)
                   updateNowPlayingInfo()
               }
-              
-              private func startEngine(url: URL) {
-                  do {
-                      try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.allowBluetooth, .allowAirPlay])
-                      try AVAudioSession.sharedInstance().setActive(true)
-                      
-                      let file = try AVAudioFile(forReading: url)
-                      self.audioFile = file
-                      self.duration = Double(file.length) / file.processingFormat.sampleRate
-                      
-                      engine.stop()
-                      
-                      // Полный сброс графа для предотвращения format mismatch
-                      engine.reset()
-                      engine.disconnectNodeOutput(playerNode)
-                      engine.disconnectNodeOutput(mixerNode)
-                      engine.disconnectNodeOutput(eqNode)
-                      
-                      let fileFormat = file.processingFormat
-                      
-                      // Создаем гарантированно совместимый стерео формат
-                      let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: fileFormat.sampleRate, channels: 2) ?? fileFormat
-                      
-                      // Безопасная цепь: Player(родной формат) -> Mixer(конвертирует в стерео) -> EQ(стерео) -> MainMixer
-                      engine.connect(playerNode, to: mixerNode, format: fileFormat)
-                      engine.connect(mixerNode, to: eqNode, format: stereoFormat)
-                      engine.connect(eqNode, to: engine.mainMixerNode, format: stereoFormat)
-                      
-                      engine.prepare()
-                      try engine.start()
-                      
-                      playerNode.scheduleFile(file, at: nil)
-                      playerNode.play()
-                      
-                      DispatchQueue.main.async {
-                          self.isPlaying = true
-                          self.startTimer()
-                          self.updateNowPlayingInfo()
-                      }
-                  } catch {
-                      print("AVAudioEngine start error: \(error)")
-                      // Если файл поврежден, автоматически переключаем на следующий
-                      DispatchQueue.main.async { self.nextTrack() }
+
+              // MARK: - Engine Lifecycle
+
+              /// Полностью останавливает и разбирает текущий аудио граф.
+              /// Вместо engine.reset() (который вызывает краши на некоторых iOS),
+              /// мы полностью уничтожаем engine и пересоздаём его заново.
+              private func teardownEngine() {
+                  if let node = playerNode {
+                      node.stop()
                   }
+                  if let eng = engine {
+                      eng.stop()
+                      // Отключаем все соединения перед удалением
+                      if let pn = playerNode { eng.disconnectNodeOutput(pn) }
+                      if let eq = eqNode { eng.disconnectNodeOutput(eq) }
+                      if let pn = playerNode { eng.detachNode(pn) }
+                      if let eq = eqNode { eng.detachNode(eq) }
+                  }
+                  audioFile = nil
+                  engine = nil
+                  playerNode = nil
+                  eqNode = nil
               }
-              
+
+              /// Создаёт новый AVAudioEngine, подключает ноды и начинает воспроизведение.
+              /// Каждый раз создаём свежий engine — это надёжнее чем reset().
+              private func buildEngineAndPlay(url: URL) throws {
+                  // Настройка аудио сессии
+                  try AVAudioSession.sharedInstance().setCategory(
+                      .playback,
+                      mode: .default,
+                      options: [.allowBluetooth, .allowAirPlay]
+                  )
+                  try AVAudioSession.sharedInstance().setActive(true)
+
+                  // Читаем аудиофайл
+                  let file = try AVAudioFile(forReading: url)
+                  self.audioFile = file
+                  self.duration = Double(file.length) / file.processingFormat.sampleRate
+
+                  // Создаём свежий engine и ноды
+                  let newEngine = AVAudioEngine()
+                  let newPlayerNode = AVAudioPlayerNode()
+                  let newEqNode = AVAudioUnitEQ(numberOfBands: 5)
+
+                  // Настраиваем полосы эквалайзера
+                  let freqs: [Float] = [60, 230, 910, 3600, 14000]
+                  for i in 0..<5 {
+                      let band = newEqNode.bands[i]
+                      band.filterType = .parametric
+                      band.frequency = freqs[i]
+                      band.bandwidth = 1.0
+                      band.bypass = false
+                  }
+                  applyEQSettings(to: newEqNode)
+
+                  // Прикрепляем ноды к engine
+                  newEngine.attach(newPlayerNode)
+                  newEngine.attach(newEqNode)
+
+                  // ============================================================
+                  // КЛЮЧЕВОЕ ИСПРАВЛЕНИЕ: подключаем всё в формате файла.
+                  // Раньше был промежуточный mixerNode для конвертации в стерео,
+                  // но AVAudioMixerNode с одним входом НЕ конвертирует формат —
+                  // он просто пробрасывает. Это вызывало format mismatch crash.
+                  //
+                  // Теперь цепь: PlayerNode -> EQ -> MainMixerNode
+                  // MainMixerNode сам конвертирует формат файла в hardware format.
+                  // ============================================================
+                  let fileFormat = file.processingFormat
+
+                  newEngine.connect(newPlayerNode, to: newEqNode, format: fileFormat)
+                  newEngine.connect(newEqNode, to: newEngine.mainMixerNode, format: fileFormat)
+
+                  // Запускаем engine
+                  try newEngine.start()
+
+                  // Планируем воспроизведение
+                  newPlayerNode.scheduleFile(file, at: nil)
+                  newPlayerNode.play()
+
+                  // Сохраняем новые компоненты
+                  self.engine = newEngine
+                  self.playerNode = newPlayerNode
+                  self.eqNode = newEqNode
+
+                  // Сбрасываем счётчик ошибок — воспроизведение началось успешно
+                  consecutiveFailures = 0
+
+                  self.isPlaying = true
+                  self.startTimer()
+                  self.updateNowPlayingInfo()
+              }
+
+              /// Обработка ошибки воспроизведения — переключаем на следующий трек,
+              /// но защищаемся от бесконечного цикла.
+              private func handlePlaybackFailure() {
+                  consecutiveFailures += 1
+
+                  if consecutiveFailures >= maxFailures {
+                      // Слишком много ошибок подряд — останавливаем
+                      print("Too many consecutive playback failures, stopping.")
+                      isPlaying = false
+                      currentTrack = nil
+                      teardownEngine()
+                      return
+                  }
+
+                  // Пробуем следующий трек
+                  currentIndex = (currentIndex + 1) % queue.count
+                  beginPlayback()
+              }
+
+              // MARK: - Timer
+
               private func startTimer() {
                   timer?.invalidate()
                   timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                      guard let self = self, self.isPlaying, let nodeTime = self.playerNode.lastRenderTime, let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime) else { return }
-                      
-                      let currentSeconds = Double(playerTime.sampleTime) / playerTime.sampleRate
-                      self.currentTime = self.seekTimeOffset + currentSeconds
-                      
-                      if self.duration > 0 && self.currentTime >= self.duration - 0.5 {
-                          self.handleTrackEnd()
+                      guard let self = self else { return }
+                      Task { @MainActor in
+                          self.updatePlaybackTime()
                       }
+                  }
+              }
+
+              private func updatePlaybackTime() {
+                  guard isPlaying,
+                        let node = playerNode,
+                        let nodeTime = node.lastRenderTime,
+                        let playerTime = node.playerTime(forNodeTime: nodeTime) else { return }
+
+                  let currentSeconds = Double(playerTime.sampleTime) / playerTime.sampleRate
+                  currentTime = seekTimeOffset + currentSeconds
+
+                  if duration > 0 && currentTime >= duration - 0.5 {
+                      handleTrackEnd()
                   }
               }
 
@@ -801,6 +889,8 @@ jobs:
                   }
               }
 
+              // MARK: - Remote Commands
+
               private func registerRemoteCommands() {
                   guard !commandsRegistered else { return }
                   commandsRegistered = true
@@ -809,31 +899,31 @@ jobs:
 
                   center.playCommand.isEnabled = true
                   center.playCommand.addTarget { [weak self] _ in
-                      if !(self?.isPlaying ?? true) { self?.togglePlay() }
+                      if !(self?.isPlaying ?? true) { Task { @MainActor in self?.togglePlay() } }
                       return .success
                   }
 
                   center.pauseCommand.isEnabled = true
                   center.pauseCommand.addTarget { [weak self] _ in
-                      if self?.isPlaying ?? false { self?.togglePlay() }
+                      if self?.isPlaying ?? false { Task { @MainActor in self?.togglePlay() } }
                       return .success
                   }
 
                   center.togglePlayPauseCommand.isEnabled = true
                   center.togglePlayPauseCommand.addTarget { [weak self] _ in
-                      DispatchQueue.main.async { self?.togglePlay() }
+                      Task { @MainActor in self?.togglePlay() }
                       return .success
                   }
 
                   center.nextTrackCommand.isEnabled = true
                   center.nextTrackCommand.addTarget { [weak self] _ in
-                      DispatchQueue.main.async { self?.nextTrack() }
+                      Task { @MainActor in self?.nextTrack() }
                       return .success
                   }
 
                   center.previousTrackCommand.isEnabled = true
                   center.previousTrackCommand.addTarget { [weak self] _ in
-                      DispatchQueue.main.async { self?.prevTrack() }
+                      Task { @MainActor in self?.prevTrack() }
                       return .success
                   }
 
@@ -842,10 +932,12 @@ jobs:
                       guard let posEvent = event as? MPChangePlaybackPositionCommandEvent, let duration = self?.duration else {
                           return .commandFailed
                       }
-                      self?.seek(to: posEvent.positionTime / duration)
+                      Task { @MainActor in self?.seek(to: posEvent.positionTime / duration) }
                       return .success
                   }
               }
+
+              // MARK: - Now Playing Info
 
               private func updateNowPlayingInfo() {
                   guard let track = currentTrack else { return }
@@ -880,6 +972,8 @@ jobs:
                   info[MPNowPlayingInfoPropertyPlaybackRate] = NSNumber(value: isPlaying ? 1.0 : 0.0)
                   MPNowPlayingInfoCenter.default().nowPlayingInfo = info
               }
+
+              // MARK: - Recently Played & Search History
 
               func addToRecentlyPlayed(_ track: Track) {
                   recentlyPlayed.removeAll { $0.uniqueKey == track.uniqueKey }
@@ -920,1386 +1014,844 @@ jobs:
           }
           XEOF
 
-          # ============================================================
-          # 6. MAIN VIEW
-          # ============================================================
           cat > App/Sources/MainView.swift << 'XEOF'
           import SwiftUI
-          import UIKit
 
           struct MainView: View {
-              @EnvironmentObject var player: PlayerManager
-              @EnvironmentObject var cache: CacheManager
-              @State private var showFullPlayer: Bool = false
+              @EnvironmentObject var playerManager: PlayerManager
+              @EnvironmentObject var apiService: APIService
+              @State private var showFullPlayer = false
 
               var body: some View {
                   ZStack(alignment: .bottom) {
-                      VStack(spacing: 0) {
-                          tabBar
-                          ZStack {
-                              switch player.activeTab {
-                              case 0: MyMusicView()
-                              case 1: VKMixView() 
-                              case 2: SearchView()
-                              case 3: PlaylistsView()
-                              default: EmptyView()
+                      TabView(selection: $playerManager.activeTab) {
+                          MyMusicView()
+                              .tabItem {
+                                  Label("Моя музыка", systemImage: "music.note.house")
                               }
-                          }
-                          .frame(maxWidth: .infinity, maxHeight: .infinity)
+                              .tag(0)
 
-                          if player.currentTrack != nil {
-                              Color.clear.frame(height: 70)
-                          }
+                          VKMixView()
+                              .tabItem {
+                                  Label("Микс", systemImage: "shuffle")
+                              }
+                              .tag(1)
+
+                          SearchView()
+                              .tabItem {
+                                  Label("Поиск", systemImage: "magnifyingglass")
+                              }
+                              .tag(2)
+
+                          PlaylistsView()
+                              .tabItem {
+                                  Label("Плейлисты", systemImage: "list.bullet.rectangle")
+                              }
+                              .tag(3)
                       }
 
-                      if player.currentTrack != nil {
-                          MiniPlayerView(onTap: { showFullPlayer = true })
-                          .gesture(
-                              DragGesture(minimumDistance: 20)
-                                  .onEnded { value in
-                                      if value.translation.height < -50 { showFullPlayer = true }
+                      if playerManager.currentTrack != nil {
+                          VStack(spacing: 0) {
+                              MiniPlayerView(showFullPlayer: $showFullPlayer)
+                                  .onTapGesture {
+                                      withAnimation(.easeInOut(duration: 0.3)) {
+                                          showFullPlayer = true
+                                      }
                                   }
-                          )
+                          }
+                          .shadow(color: .black.opacity(0.15), radius: 8, y: -4)
                       }
                   }
-                  .background(Color.black.ignoresSafeArea())
                   .fullScreenCover(isPresented: $showFullPlayer) {
                       FullPlayerView()
-                          .environmentObject(player)
-                          .environmentObject(cache)
                   }
-              }
-
-              private var tabBar: some View {
-                  ScrollView(.horizontal, showsIndicators: false) {
-                      HStack(spacing: 4) {
-                          tabButton(title: "Моя музыка", icon: "music.note.list", tag: 0)
-                          tabButton(title: "VK Микс", icon: "waveform.circle", tag: 1, highlight: player.isVKMixPlaying)
-                          tabButton(title: "Поиск", icon: "magnifyingglass", tag: 2)
-                          tabButton(title: "Плейлисты", icon: "list.bullet.rectangle.portrait", tag: 3)
+                  .onChange(of: playerManager.triggerSearch) { newValue in
+                      if newValue {
+                          playerManager.activeTab = 2
+                          playerManager.triggerSearch = false
                       }
-                      .padding(.horizontal, 12)
-                      .padding(.vertical, 8)
-                  }
-                  .background(Color(red: 0.08, green: 0.08, blue: 0.09))
-              }
-
-              private func tabButton(title: String, icon: String, tag: Int, highlight: Bool = false) -> some View {
-                  Button {
-                      withAnimation(.easeInOut(duration: 0.2)) { player.activeTab = tag }
-                  } label: {
-                      HStack(spacing: 6) {
-                          Image(systemName: icon)
-                              .font(.system(size: 14, weight: .semibold))
-                              .foregroundColor(highlight && player.activeTab != tag ? .blue : .primary)
-                          Text(title)
-                              .font(.system(size: 14, weight: .semibold))
-                      }
-                      .foregroundColor(player.activeTab == tag ? .white : .gray)
-                      .padding(.horizontal, 16)
-                      .padding(.vertical, 10)
-                      .background(player.activeTab == tag ? Color.white.opacity(0.15) : Color.clear)
-                      .cornerRadius(20)
-                      .overlay(
-                          RoundedRectangle(cornerRadius: 20)
-                              .stroke(highlight ? Color.blue.opacity(0.5) : Color.clear, lineWidth: 1)
-                      )
                   }
               }
           }
           XEOF
 
-          # ============================================================
-          # 7. MY MUSIC VIEW
-          # ============================================================
           cat > App/Sources/MyMusicView.swift << 'XEOF'
           import SwiftUI
-          import UIKit
 
           struct MyMusicView: View {
-              @EnvironmentObject var player: PlayerManager
-              @EnvironmentObject var cache: CacheManager
-              @State private var segment: Int = 0
-              @State private var tracks: [Track] = []
-              @State private var loadOffset: Int = 0
-              @State private var isLoading: Bool = false
-              @State private var hasMore: Bool = true
-              @State private var showPlaylistPicker: Bool = false
-              @State private var trackForPlaylist: Track?
-              @State private var playlists: [Playlist] = []
-              @State private var toastMessage: String?
+              @EnvironmentObject var playerManager: PlayerManager
+              @EnvironmentObject var apiService: APIService
+              @State private var isLoading = false
 
               var body: some View {
-                  VStack(spacing: 0) {
-                      Picker("", selection: $segment) {
-                          Text("Все треки").tag(0)
-                          Text("Кеш").tag(1)
-                      }
-                      .pickerStyle(.segmented)
-                      .padding(.horizontal, 16)
-                      .padding(.vertical, 8)
-
-                      if segment == 0 {
-                          allTracksSection
-                      } else {
-                          cachedTracksSection
-                      }
-                  }
-                  .overlay(toastOverlay, alignment: .top)
-                  .task { await loadInitialTracks() }
-                  .sheet(isPresented: $showPlaylistPicker) {
-                      PlaylistPickerSheet(track: trackForPlaylist, playlists: $playlists, isPresented: $showPlaylistPicker, onComplete: { msg in
-                          showToast(msg)
-                      })
-                  }
-              }
-
-              // MARK: - All Tracks
-
-              private var allTracksSection: some View {
-                  ScrollView {
-                      LazyVStack(spacing: 0) {
-                          ForEach(Array(tracks.enumerated()), id: \.element.uniqueKey) { index, track in
-                              TrackRow(
-                                  track: track,
-                                  isPlaying: player.currentTrack == track && player.isPlaying,
-                                  isCached: cache.isDownloaded(track)
-                              )
-                              .contentShape(Rectangle())
-                              .onTapGesture {
-                                  player.play(track: track, in: tracks)
-                              }
-                              .contextMenu {
-                                  trackContextMenu(for: track)
-                              }
-                              .onAppear {
-                                  if index >= tracks.count - 10 {
-                                      Task { await loadMoreTracks() }
+                  NavigationView {
+                      Group {
+                          if apiService.myTracks.isEmpty && !isLoading {
+                              VStack(spacing: 16) {
+                                  Image(systemName: "music.note.house")
+                                      .font(.system(size: 50))
+                                      .foregroundColor(.secondary)
+                                  Text("Ваша музыка")
+                                      .font(.title2)
+                                      .fontWeight(.semibold)
+                                  Text("Войдите в VK, чтобы увидеть свои треки")
+                                      .font(.subheadline)
+                                      .foregroundColor(.secondary)
+                                      .multilineTextAlignment(.center)
+                                  Button("Загрузить") {
+                                      Task { await loadMusic() }
                                   }
+                                  .buttonStyle(.borderedProminent)
                               }
-
-                              Divider().background(Color.gray.opacity(0.2))
-                          }
-
-                          if isLoading {
-                              ProgressView().padding(20)
-                          }
-                      }
-                      .padding(.horizontal, 16)
-                  }
-              }
-
-              // MARK: - Cached Tracks
-
-              private var cachedTracksSection: some View {
-                  VStack(spacing: 0) {
-                      HStack(spacing: 10) {
-                          Button {
-                              Task { await syncCachedTracks() }
-                          } label: {
-                              HStack(spacing: 6) {
-                                  Image(systemName: "arrow.triangle.2.circlepath")
-                                  Text("Синхронизировать")
-                              }
-                              .font(.system(size: 14, weight: .semibold))
-                              .frame(maxWidth: .infinity)
-                              .padding(.vertical, 12)
-                              .background(Color(UIColor.secondarySystemBackground))
-                              .cornerRadius(12)
-                          }
-
-                          Button(action: shuffleCachedTracks) {
-                              HStack(spacing: 6) {
-                                  Image(systemName: "shuffle")
-                                  Text("Перемешать")
-                              }
-                              .font(.system(size: 14, weight: .semibold))
-                              .frame(maxWidth: .infinity)
-                              .padding(.vertical, 12)
-                              .background(Color(UIColor.secondarySystemBackground))
-                              .cornerRadius(12)
-                          }
-                      }
-                      .padding(.horizontal, 16)
-                      .padding(.vertical, 8)
-
-                      if cache.isDownloading {
-                          HStack(spacing: 8) {
-                              ProgressView()
-                              Text("Скачано \(cache.progressDone)/\(cache.progressTotal)")
-                                  .font(.caption)
-                                  .foregroundColor(.gray)
-                          }
-                          .padding(.vertical, 6)
-                      }
-
-                      let cachedList = cache.getCachedTracksInOrder()
-
-                      if cachedList.isEmpty {
-                          VStack(spacing: 12) {
-                              Image(systemName: "arrow.down.circle")
-                                  .font(.system(size: 40))
-                                  .foregroundColor(.gray)
-                              Text("Нет скачанных треков")
-                                  .foregroundColor(.gray)
-                              Text("Нажмите «Синхронизировать»\nили скачивайте треки по одному")
-                                  .font(.caption)
-                                  .foregroundColor(.gray.opacity(0.7))
-                                  .multilineTextAlignment(.center)
-                          }
-                          .padding(.top, 60)
-                          Spacer()
-                      } else {
-                          ScrollView {
-                              LazyVStack(spacing: 0) {
-                                  ForEach(Array(cachedList.enumerated()), id: \.element.uniqueKey) { _, track in
-                                      TrackRow(
-                                          track: track,
-                                          isPlaying: player.currentTrack == track && player.isPlaying,
-                                          isCached: true
-                                      )
-                                      .contentShape(Rectangle())
-                                      .onTapGesture {
-                                          player.play(track: track, in: cachedList)
-                                      }
-                                      .contextMenu {
-                                          Button(role: .destructive) {
-                                              cache.deleteCache(for: track)
-                                          } label: {
-                                              Label("Удалить из кеша", systemImage: "trash")
+                              .padding()
+                          } else {
+                              List {
+                                  if !playerManager.recentlyPlayed.isEmpty {
+                                      Section("Недавно прослушанные") {
+                                          ScrollView(.horizontal, showsIndicators: false) {
+                                              HStack(spacing: 12) {
+                                                  ForEach(playerManager.recentlyPlayed.prefix(10)) { track in
+                                                      RecentTrackCard(track: track) {
+                                                          playerManager.play(track: track, in: playerManager.recentlyPlayed)
+                                                      }
+                                                  }
+                                              }
+                                              .padding(.horizontal, 4)
                                           }
                                       }
+                                  }
 
-                                      Divider().background(Color.gray.opacity(0.2))
+                                  Section("Мои аудиозаписи") {
+                                      ForEach(apiService.myTracks) { track in
+                                          TrackRow(track: track) {
+                                              playerManager.play(track: track, in: apiService.myTracks)
+                                          }
+                                      }
                                   }
                               }
-                              .padding(.horizontal, 16)
                           }
                       }
+                      .navigationTitle("Моя музыка")
+                      .refreshable {
+                          await loadMusic()
+                      }
+                  }
+                  .onAppear {
+                      if apiService.myTracks.isEmpty {
+                          Task { await loadMusic() }
+                      }
                   }
               }
 
-              @ViewBuilder
-              private func trackContextMenu(for track: Track) -> some View {
-                  Button {
-                      Task {
-                          let ok = await cache.download(track: track)
-                          showToast(ok ? "Трек скачан" : "Ошибка загрузки")
-                      }
-                  } label: {
-                      Label("Кешировать трек", systemImage: "arrow.down.circle")
-                  }
-
-                  Button {
-                      Task {
-                          let count = await cache.downloadAllMyMusic()
-                          showToast("Скачано: \(count)")
-                      }
-                  } label: {
-                      Label("Кешировать ВСЕ треки", systemImage: "arrow.down.circle.fill")
-                  }
-
-                  Button {
-                      trackForPlaylist = track
-                      Task {
-                          playlists = (try? await APIService.shared.fetchPlaylists()) ?? []
-                          showPlaylistPicker = true
-                      }
-                  } label: {
-                      Label("Добавить в плейлист", systemImage: "text.badge.plus")
-                  }
-
-                  Divider()
-
-                  Button(role: .destructive) {
-                      Task {
-                          let ok = await APIService.shared.deleteTrack(id: track.id, ownerId: track.owner_id)
-                          if ok {
-                              tracks.removeAll { $0 == track }
-                              cache.removeFromMyMusic(track: track)
-                              showToast("Трек удален")
-                          } else {
-                              showToast("Ошибка удаления")
-                          }
-                      }
-                  } label: {
-                      Label("Удалить", systemImage: "trash")
-                  }
-              }
-
-              private func loadInitialTracks() async {
-                  guard tracks.isEmpty else { return }
+              private func loadMusic() async {
                   isLoading = true
-                  do {
-                      let result = try await APIService.shared.fetchMyMusic(offset: 0, count: 200)
-                      tracks = result
-                      loadOffset = 200
-                      hasMore = !result.isEmpty
-                      cache.saveMyMusicOrder(result)
-                  } catch {
-                      print("Load error: \(error)")
-                  }
+                  await apiService.getMyMusic()
                   isLoading = false
               }
+          }
 
-              private func loadMoreTracks() async {
-                  guard !isLoading, hasMore else { return }
-                  isLoading = true
-                  do {
-                      let result = try await APIService.shared.fetchMyMusic(offset: loadOffset, count: 200)
-                      let newTracks = result.filter { newTrack in !tracks.contains(where: { $0.uniqueKey == newTrack.uniqueKey }) }
-                      tracks.append(contentsOf: newTracks)
-                      
-                      loadOffset += 200
-                      hasMore = !result.isEmpty
-                      cache.saveMyMusicOrder(tracks)
-                  } catch {
-                      print("Load more error: \(error)")
+          struct RecentTrackCard: View {
+              let track: Track
+              let onTap: () -> Void
+
+              var body: some View {
+                  VStack(alignment: .leading, spacing: 6) {
+                      AsyncImage(url: URL(string: track.cover)) { image in
+                          image.resizable().aspectRatio(contentMode: .fill)
+                      } placeholder: {
+                          Rectangle().fill(Color.gray.opacity(0.3))
+                              .overlay(Image(systemName: "music.note").foregroundColor(.secondary))
+                      }
+                      .frame(width: 100, height: 100)
+                      .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                      Text(track.title)
+                          .font(.caption)
+                          .lineLimit(1)
+                      Text(track.artist)
+                          .font(.caption2)
+                          .foregroundColor(.secondary)
+                          .lineLimit(1)
                   }
-                  isLoading = false
-              }
-
-              private func syncCachedTracks() async {
-                  let tracksToSync = tracks
-                  let count = await cache.syncNewTracks(from: tracksToSync)
-                  showToast(count > 0 ? "Скачано: \(count)" : "Всё актуально")
-              }
-
-              private func shuffleCachedTracks() {
-                  let cached = cache.getCachedTracksInOrder().shuffled()
-                  guard let first = cached.first else { return }
-                  player.play(track: first, in: cached)
-              }
-
-              private func showToast(_ msg: String) {
-                  withAnimation { toastMessage = msg }
-                  DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                      withAnimation { toastMessage = nil }
-                  }
-              }
-
-              @ViewBuilder
-              private var toastOverlay: some View {
-                  if let msg = toastMessage {
-                      Text(msg)
-                          .font(.system(size: 14, weight: .semibold))
-                          .foregroundColor(.white)
-                          .padding(.horizontal, 20)
-                          .padding(.vertical, 12)
-                          .background(Color(UIColor.secondarySystemBackground).opacity(0.95))
-                          .cornerRadius(20)
-                          .shadow(color: .black.opacity(0.3), radius: 10)
-                          .padding(.top, 10)
-                          .transition(.move(edge: .top).combined(with: .opacity))
-                  }
+                  .frame(width: 100)
+                  .onTapGesture { onTap() }
               }
           }
           XEOF
 
-          # ============================================================
-          # 8. VK MIX VIEW
-          # ============================================================
           cat > App/Sources/VKMixView.swift << 'XEOF'
           import SwiftUI
 
           struct VKMixView: View {
-              @EnvironmentObject var player: PlayerManager
-              @State private var isLoading: Bool = false
-              
+              @EnvironmentObject var playerManager: PlayerManager
+              @EnvironmentObject var apiService: APIService
+              @State private var mixTracks: [Track] = []
+              @State private var isLoading = false
+
               var body: some View {
-                  VStack(spacing: 30) {
-                      Spacer()
-                      
-                      ZStack {
-                          Circle()
-                              .fill(
-                                  LinearGradient(
-                                      gradient: Gradient(colors: [.blue, .purple]),
-                                      startPoint: .topLeading,
-                                      endPoint: .bottomTrailing
-                                  )
-                              )
-                              .frame(width: 200, height: 200)
-                              .shadow(color: .purple.opacity(0.5), radius: 30, x: 0, y: 10)
-                              
-                          if player.isVKMixPlaying && player.isPlaying {
-                              Circle()
-                                  .stroke(Color.white.opacity(0.4), lineWidth: 4)
-                                  .frame(width: 230, height: 230)
-                                  .scaleEffect(1.1)
-                                  .animation(.easeInOut(duration: 1).repeatForever(autoreverses: true), value: player.isPlaying)
-                          }
-                          
-                          Image(systemName: "waveform")
-                              .font(.system(size: 80))
-                              .foregroundColor(.white)
-                      }
-                      
-                      VStack(spacing: 10) {
-                          Text("VK Микс")
-                              .font(.system(size: 32, weight: .bold))
-                          
-                          Text("Бесконечный поток треков,\nподобранный специально для вас")
-                              .font(.system(size: 16))
-                              .foregroundColor(.gray)
-                              .multilineTextAlignment(.center)
-                              .padding(.horizontal, 40)
-                      }
-                      
-                      Button(action: {
-                          if player.isVKMixPlaying {
-                              player.togglePlay()
-                          } else {
-                              startVKMix()
-                          }
-                      }) {
-                          HStack {
-                              if isLoading {
-                                  ProgressView()
-                                      .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                      .padding(.trailing, 5)
-                              } else {
-                                  Image(systemName: (player.isVKMixPlaying && player.isPlaying) ? "pause.fill" : "play.fill")
-                                      .font(.system(size: 20))
+                  NavigationView {
+                      Group {
+                          if mixTracks.isEmpty && !isLoading {
+                              VStack(spacing: 16) {
+                                  Image(systemName: "shuffle")
+                                      .font(.system(size: 50))
+                                      .foregroundColor(.secondary)
+                                  Text("VK Микс")
+                                      .font(.title2)
+                                      .fontWeight(.semibold)
+                                  Text("Персональные рекомендации на основе ваших вкусов")
+                                      .font(.subheadline)
+                                      .foregroundColor(.secondary)
+                                      .multilineTextAlignment(.center)
+                                  Button("Создать микс") {
+                                      Task { await loadMix() }
+                                  }
+                                  .buttonStyle(.borderedProminent)
                               }
-                              Text((player.isVKMixPlaying && player.isPlaying) ? "Пауза" : "Слушать Микс")
-                                  .font(.system(size: 18, weight: .bold))
+                              .padding()
+                          } else {
+                              List(mixTracks) { track in
+                                  TrackRow(track: track) {
+                                      playerManager.play(track: track, in: mixTracks, isVKMix: true)
+                                  }
+                              }
                           }
-                          .frame(width: 240, height: 60)
-                          .background(Color.white)
-                          .foregroundColor(.black)
-                          .cornerRadius(30)
-                          .shadow(color: .white.opacity(0.3), radius: 10, y: 5)
                       }
-                      .disabled(isLoading)
-                      
-                      Spacer()
+                      .navigationTitle("Микс")
+                      .toolbar {
+                          ToolbarItem(placement: .navigationBarTrailing) {
+                              Button {
+                                  Task { await loadMix() }
+                              } label: {
+                                  Image(systemName: "arrow.clockwise")
+                              }
+                              .disabled(isLoading)
+                          }
+                      }
+                  }
+                  .onAppear {
+                      if mixTracks.isEmpty {
+                          Task { await loadMix() }
+                      }
                   }
               }
 
-              private func startVKMix() {
+              private func loadMix() async {
                   isLoading = true
-                  Task {
-                      let mixTracks = (try? await APIService.shared.fetchVKMix()) ?? []
-                      isLoading = false
-                      if !mixTracks.isEmpty {
-                          player.play(track: mixTracks[0], in: mixTracks, isVKMix: true)
-                      }
-                  }
+                  mixTracks = await apiService.getRecommendations()
+                  isLoading = false
               }
           }
           XEOF
 
-          # ============================================================
-          # 9. SEARCH VIEW
-          # ============================================================
           cat > App/Sources/SearchView.swift << 'XEOF'
           import SwiftUI
-          import UIKit
 
           struct SearchView: View {
-              @EnvironmentObject var player: PlayerManager
-              @EnvironmentObject var cache: CacheManager
-              @State private var searchText: String = ""
-              @State private var searchResults: [Track] = []
-              @State private var isSearching: Bool = false
-              @State private var currentMode: SearchMode = .idle
+              @EnvironmentObject var playerManager: PlayerManager
+              @EnvironmentObject var apiService: APIService
 
-              enum SearchMode {
-                  case idle
-                  case results
-                  case recentlyPlayed
-              }
+              @State private var searchText: String = ""
+              @State private var isSearching: Bool = false
+              @FocusState private var isSearchFocused: Bool
 
               var body: some View {
-                  VStack(spacing: 0) {
-                      HStack(spacing: 8) {
-                          Image(systemName: "magnifyingglass")
-                              .foregroundColor(.gray)
-                          TextField("Поиск музыки", text: $searchText)
-                              .foregroundColor(.white)
-                              .submitLabel(.search)
-                              .onSubmit { performSearch() }
-
-                          if !searchText.isEmpty {
-                              Button {
-                                  searchText = ""
-                                  currentMode = .idle
-                                  searchResults = []
-                              } label: {
-                                  Image(systemName: "xmark.circle.fill")
-                                      .foregroundColor(.gray)
-                              }
+                  NavigationView {
+                      VStack(spacing: 0) {
+                          SearchBar(text: $searchText, isFocused: _isSearchFocused) {
+                              performSearch()
                           }
-                      }
-                      .padding(12)
-                      .background(Color(UIColor.secondarySystemBackground))
-                      .cornerRadius(12)
-                      .padding(.horizontal, 16)
-                      .padding(.vertical, 10)
 
-                      ScrollView {
-                          switch currentMode {
-                          case .idle: idleContent
-                          case .results: searchResultsContent
-                          case .recentlyPlayed: recentlyPlayedContent
-                          }
-                      }
-                  }
-                  .onChange(of: player.triggerSearch) { trigger in
-                      if trigger {
-                          searchText = player.injectedSearchQuery
-                          performSearch()
-                          player.triggerSearch = false
-                      }
-                  }
-              }
-
-              private var idleContent: some View {
-                  VStack(alignment: .leading, spacing: 16) {
-                      if !player.searchHistory.isEmpty {
-                          VStack(alignment: .leading, spacing: 10) {
-                              Text("Недавние запросы")
-                                  .font(.system(size: 16, weight: .bold))
-                                  .padding(.horizontal, 16)
-
-                              ScrollView(.horizontal, showsIndicators: false) {
-                                  HStack(spacing: 8) {
-                                      ForEach(player.searchHistory, id: \.self) { query in
-                                          Button {
-                                              searchText = query
-                                              performSearch()
-                                          } label: {
-                                              HStack(spacing: 6) {
+                          if isSearching {
+                              ProgressView()
+                                  .padding(.top, 40)
+                              Spacer()
+                          } else if apiService.searchResults.isEmpty {
+                              if !playerManager.searchHistory.isEmpty {
+                                  List {
+                                      Section("История поиска") {
+                                          ForEach(playerManager.searchHistory, id: \.self) { query in
+                                              HStack {
                                                   Image(systemName: "clock.arrow.circlepath")
-                                                      .font(.system(size: 12))
+                                                      .foregroundColor(.secondary)
                                                   Text(query)
-                                                      .font(.system(size: 14))
+                                                  Spacer()
+                                                  Button {
+                                                      playerManager.removeSearchQuery(query)
+                                                  } label: {
+                                                      Image(systemName: "xmark.circle.fill")
+                                                          .foregroundColor(.secondary)
+                                                  }
                                               }
-                                              .foregroundColor(.white)
-                                              .padding(.horizontal, 14)
-                                              .padding(.vertical, 8)
-                                              .background(Color(UIColor.secondarySystemBackground))
-                                              .cornerRadius(18)
+                                              .contentShape(Rectangle())
+                                              .onTapGesture {
+                                                  searchText = query
+                                                  performSearch()
+                                              }
                                           }
                                       }
                                   }
-                                  .padding(.horizontal, 16)
-                              }
-                          }
-                      }
-
-                      VStack(spacing: 10) {
-                          Button { currentMode = .recentlyPlayed } label: {
-                              HStack(spacing: 14) {
-                                  ZStack {
-                                      RoundedRectangle(cornerRadius: 12)
-                                          .fill(Color.purple.opacity(0.2))
-                                          .frame(width: 50, height: 50)
-                                      Image(systemName: "clock.fill")
-                                          .font(.system(size: 22))
-                                          .foregroundColor(.purple)
+                              } else {
+                                  VStack(spacing: 12) {
+                                      Image(systemName: "magnifyingglass")
+                                          .font(.system(size: 40))
+                                          .foregroundColor(.secondary)
+                                      Text("Поиск музыки")
+                                          .font(.title3)
+                                      Text("Введите название песни или исполнителя")
+                                          .font(.subheadline)
+                                          .foregroundColor(.secondary)
                                   }
-                                  VStack(alignment: .leading, spacing: 3) {
-                                      Text("Последние прослушанные")
-                                          .font(.system(size: 16, weight: .semibold))
-                                          .foregroundColor(.white)
-                                      Text("\(player.recentlyPlayed.count) треков")
-                                          .font(.system(size: 13))
-                                          .foregroundColor(.gray)
-                                  }
+                                  .padding(.top, 60)
                                   Spacer()
-                                  Image(systemName: "chevron.right").foregroundColor(.gray)
                               }
-                              .padding(14)
-                              .background(Color(UIColor.secondarySystemBackground))
-                              .cornerRadius(14)
-                          }
-                      }
-                      .padding(.horizontal, 16)
-
-                      Spacer()
-                  }
-                  .padding(.top, 6)
-              }
-
-              private var searchResultsContent: some View {
-                  VStack(spacing: 0) {
-                      if isSearching {
-                          ProgressView().padding(30)
-                      } else if searchResults.isEmpty {
-                          VStack(spacing: 10) {
-                              Image(systemName: "magnifyingglass")
-                                  .font(.system(size: 36))
-                                  .foregroundColor(.gray)
-                              Text("Ничего не найдено")
-                                  .foregroundColor(.gray)
-                          }
-                          .padding(.top, 60)
-                      } else {
-                          LazyVStack(spacing: 0) {
-                              ForEach(Array(searchResults.enumerated()), id: \.element.uniqueKey) { _, track in
-                                  TrackRow(
-                                      track: track,
-                                      isPlaying: player.currentTrack == track && player.isPlaying,
-                                      isCached: cache.isDownloaded(track)
-                                  )
-                                  .contentShape(Rectangle())
-                                  .onTapGesture {
-                                      player.play(track: track, in: searchResults)
+                          } else {
+                              List(apiService.searchResults) { track in
+                                  TrackRow(track: track) {
+                                      playerManager.play(track: track, in: apiService.searchResults)
                                   }
-                                  Divider().background(Color.gray.opacity(0.2))
                               }
                           }
-                          .padding(.horizontal, 16)
                       }
-                  }
-              }
-
-              private var recentlyPlayedContent: some View {
-                  VStack(alignment: .leading, spacing: 0) {
-                      headerBar(title: "Последние прослушанные")
-
-                      if player.recentlyPlayed.isEmpty {
-                          emptyState(icon: "clock", text: "Тут пока пусто")
-                      } else {
-                          LazyVStack(spacing: 0) {
-                              ForEach(Array(player.recentlyPlayed.enumerated()), id: \.element.uniqueKey) { _, track in
-                                  TrackRow(
-                                      track: track,
-                                      isPlaying: player.currentTrack == track && player.isPlaying,
-                                      isCached: cache.isDownloaded(track)
-                                  )
-                                  .contentShape(Rectangle())
-                                  .onTapGesture {
-                                      player.play(track: track, in: player.recentlyPlayed)
-                                  }
-                                  Divider().background(Color.gray.opacity(0.2))
-                              }
+                      .navigationTitle("Поиск")
+                      .onChange(of: playerManager.injectedSearchQuery) { newQuery in
+                          if !newQuery.isEmpty {
+                              searchText = newQuery
+                              playerManager.injectedSearchQuery = ""
+                              performSearch()
                           }
-                          .padding(.horizontal, 16)
                       }
                   }
-              }
-
-              private func headerBar(title: String) -> some View {
-                  HStack {
-                      Button { currentMode = .idle } label: {
-                          HStack(spacing: 4) {
-                              Image(systemName: "chevron.left")
-                              Text("Назад")
-                          }
-                          .foregroundColor(.blue)
-                      }
-                      Spacer()
-                      Text(title).font(.system(size: 16, weight: .bold))
-                      Spacer()
-                      Color.clear.frame(width: 60)
-                  }
-                  .padding(.horizontal, 16)
-                  .padding(.vertical, 10)
-              }
-
-              private func emptyState(icon: String, text: String) -> some View {
-                  VStack(spacing: 10) {
-                      Image(systemName: icon)
-                          .font(.system(size: 36))
-                          .foregroundColor(.gray)
-                      Text(text).foregroundColor(.gray)
-                  }
-                  .frame(maxWidth: .infinity)
-                  .padding(.top, 60)
               }
 
               private func performSearch() {
-                  let q = searchText.trimmingCharacters(in: .whitespaces)
-                  guard !q.isEmpty else { return }
-                  player.addSearchQuery(q)
-                  currentMode = .results
+                  let query = searchText.trimmingCharacters(in: .whitespaces)
+                  guard !query.isEmpty else { return }
+                  playerManager.addSearchQuery(query)
                   isSearching = true
                   Task {
-                      searchResults = (try? await APIService.shared.searchTracks(query: q)) ?? []
+                      await apiService.search(query: query)
                       isSearching = false
                   }
               }
           }
+
+          struct SearchBar: View {
+              @Binding var text: String
+              var isFocused: FocusState<Bool>.Binding
+              var onSubmit: () -> Void
+
+              var body: some View {
+                  HStack {
+                      Image(systemName: "magnifyingglass")
+                          .foregroundColor(.secondary)
+                      TextField("Поиск...", text: $text)
+                          .focused(isFocused)
+                          .submitLabel(.search)
+                          .onSubmit {
+                              onSubmit()
+                          }
+                      if !text.isEmpty {
+                          Button {
+                              text = ""
+                          } label: {
+                              Image(systemName: "xmark.circle.fill")
+                                  .foregroundColor(.secondary)
+                          }
+                      }
+                  }
+                  .padding(10)
+                  .background(Color(.systemGray6))
+                  .cornerRadius(10)
+                  .padding(.horizontal)
+                  .padding(.vertical, 8)
+              }
+          }
           XEOF
 
-          # ============================================================
-          # 10. PLAYLISTS VIEW
-          # ============================================================
           cat > App/Sources/PlaylistsView.swift << 'XEOF'
           import SwiftUI
 
           struct PlaylistsView: View {
-              @EnvironmentObject var player: PlayerManager
-              @EnvironmentObject var cache: CacheManager
-              @State private var playlists: [Playlist] = []
+              @EnvironmentObject var playerManager: PlayerManager
+              @EnvironmentObject var apiService: APIService
               @State private var selectedPlaylist: Playlist?
               @State private var playlistTracks: [Track] = []
-              @State private var isLoading: Bool = false
-              @State private var showTracks: Bool = false
-
-              private let columns = [
-                  GridItem(.flexible(), spacing: 12),
-                  GridItem(.flexible(), spacing: 12),
-                  GridItem(.flexible(), spacing: 12)
-              ]
+              @State private var isLoadingTracks = false
 
               var body: some View {
-                  ZStack {
-                      Color.black.ignoresSafeArea()
-
-                      if showTracks {
-                          playlistTracksView
-                      } else {
-                          playlistGridView
-                      }
-                  }
-                  .task { await loadPlaylists() }
-              }
-
-              private var playlistGridView: some View {
-                  ScrollView {
-                      VStack(alignment: .leading, spacing: 12) {
-                          Text("Мои плейлисты")
-                              .font(.system(size: 22, weight: .bold))
-                              .padding(.horizontal, 16)
-                              .padding(.top, 8)
-
-                          if playlists.isEmpty && isLoading {
-                              ProgressView().frame(maxWidth: .infinity).padding(40)
+                  NavigationView {
+                      Group {
+                          if apiService.playlists.isEmpty && !apiService.isLoading {
+                              VStack(spacing: 16) {
+                                  Image(systemName: "list.bullet.rectangle")
+                                      .font(.system(size: 50))
+                                      .foregroundColor(.secondary)
+                                  Text("Плейлисты")
+                                      .font(.title2)
+                                      .fontWeight(.semibold)
+                                  Text("Ваши плейлисты появятся здесь")
+                                      .font(.subheadline)
+                                      .foregroundColor(.secondary)
+                              }
+                              .padding()
                           } else {
-                              LazyVGrid(columns: columns, spacing: 16) {
-                                  ForEach(playlists) { playlist in
-                                      Button { openPlaylist(playlist) } label: {
-                                          VStack(spacing: 6) {
-                                              CoverImageView(urlString: playlist.cover, size: nil)
-                                                  .aspectRatio(1, contentMode: .fit)
-                                                  .cornerRadius(10)
-
-                                              Text(playlist.title)
-                                                  .font(.system(size: 12, weight: .medium))
-                                                  .foregroundColor(.white)
-                                                  .lineLimit(2)
-                                                  .multilineTextAlignment(.center)
-                                          }
-                                      }
-                                  }
-                              }
-                              .padding(.horizontal, 16)
-                          }
-                      }
-                      .padding(.bottom, 20)
-                  }
-              }
-
-              private var playlistTracksView: some View {
-                  VStack(alignment: .leading, spacing: 0) {
-                      HStack {
-                          Button {
-                              showTracks = false
-                              playlistTracks = []
-                          } label: {
-                              HStack(spacing: 4) {
-                                  Image(systemName: "chevron.left")
-                                  Text("Назад")
-                              }
-                              .foregroundColor(.blue)
-                          }
-                          Spacer()
-                          Text(selectedPlaylist?.title ?? "")
-                              .font(.system(size: 16, weight: .bold))
-                              .lineLimit(1)
-                          Spacer()
-                          Color.clear.frame(width: 60)
-                      }
-                      .padding(.horizontal, 16)
-                      .padding(.vertical, 10)
-
-                      if isLoading {
-                          ProgressView().frame(maxWidth: .infinity).padding(30)
-                      } else {
-                          ScrollView {
-                              LazyVStack(spacing: 0) {
-                                  ForEach(Array(playlistTracks.enumerated()), id: \.element.uniqueKey) { _, track in
-                                      TrackRow(
-                                          track: track,
-                                          isPlaying: player.currentTrack == track && player.isPlaying,
-                                          isCached: cache.isDownloaded(track)
-                                      )
-                                      .contentShape(Rectangle())
+                              List(apiService.playlists) { playlist in
+                                  PlaylistRow(playlist: playlist)
                                       .onTapGesture {
-                                          player.play(track: track, in: playlistTracks)
+                                          selectedPlaylist = playlist
+                                          Task { await loadPlaylistTracks(playlist) }
                                       }
-                                      Divider().background(Color.gray.opacity(0.2))
+                              }
+                          }
+                      }
+                      .navigationTitle("Плейлисты")
+                      .refreshable {
+                          await apiService.getPlaylists()
+                      }
+                  }
+                  .onAppear {
+                      if apiService.playlists.isEmpty {
+                          Task { await apiService.getPlaylists() }
+                      }
+                  }
+                  .sheet(item: $selectedPlaylist) { playlist in
+                      NavigationView {
+                          Group {
+                              if isLoadingTracks {
+                                  ProgressView()
+                              } else {
+                                  List(playlistTracks) { track in
+                                      TrackRow(track: track) {
+                                          playerManager.play(track: track, in: playlistTracks)
+                                      }
                                   }
                               }
-                              .padding(.horizontal, 16)
+                          }
+                          .navigationTitle(playlist.title)
+                          .navigationBarTitleDisplayMode(.inline)
+                          .toolbar {
+                              ToolbarItem(placement: .navigationBarLeading) {
+                                  Button("Закрыть") {
+                                      selectedPlaylist = nil
+                                  }
+                              }
                           }
                       }
                   }
               }
 
-              private func loadPlaylists() async {
-                  guard playlists.isEmpty else { return }
-                  isLoading = true
-                  playlists = (try? await APIService.shared.fetchPlaylists()) ?? []
-                  isLoading = false
+              private func loadPlaylistTracks(_ playlist: Playlist) async {
+                  isLoadingTracks = true
+                  playlistTracks = await apiService.getPlaylistTracks(playlistId: playlist.id)
+                  isLoadingTracks = false
               }
+          }
 
-              private func openPlaylist(_ pl: Playlist) {
-                  selectedPlaylist = pl
-                  showTracks = true
-                  isLoading = true
-                  Task {
-                      playlistTracks = (try? await APIService.shared.fetchPlaylistTracks(
-                          albumId: pl.id, ownerId: pl.owner_id, accessKey: pl.access_key
-                      )) ?? []
-                      isLoading = false
+          struct PlaylistRow: View {
+              let playlist: Playlist
+
+              var body: some View {
+                  HStack(spacing: 12) {
+                      AsyncImage(url: URL(string: playlist.cover)) { image in
+                          image.resizable().aspectRatio(contentMode: .fill)
+                      } placeholder: {
+                          Rectangle().fill(Color.gray.opacity(0.3))
+                              .overlay(Image(systemName: "music.note.list").foregroundColor(.secondary))
+                      }
+                      .frame(width: 56, height: 56)
+                      .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                      VStack(alignment: .leading, spacing: 4) {
+                          Text(playlist.title)
+                              .font(.body)
+                              .fontWeight(.medium)
+                              .lineLimit(1)
+                          if !playlist.description.isEmpty {
+                              Text(playlist.description)
+                                  .font(.caption)
+                                  .foregroundColor(.secondary)
+                                  .lineLimit(2)
+                          }
+                      }
                   }
+                  .padding(.vertical, 4)
               }
           }
           XEOF
 
-          # ============================================================
-          # 11. MINI PLAYER
-          # ============================================================
           cat > App/Sources/MiniPlayerView.swift << 'XEOF'
           import SwiftUI
 
           struct MiniPlayerView: View {
-              @EnvironmentObject var player: PlayerManager
-              var onTap: () -> Void
+              @EnvironmentObject var playerManager: PlayerManager
+              @Binding var showFullPlayer: Bool
 
               var body: some View {
-                  if let track = player.currentTrack {
-                      VStack(spacing: 0) {
-                          GeometryReader { geo in
-                              let progress = player.duration > 0 ? player.currentTime / player.duration : 0
-                              Rectangle()
-                                  .fill(Color.blue)
-                                  .frame(width: geo.size.width * CGFloat(progress), height: 2)
-                          }
-                          .frame(height: 2)
-
-                          HStack(spacing: 14) {
-                              CoverImageView(urlString: track.cover, size: 44)
-                                  .cornerRadius(8)
-
-                              VStack(alignment: .leading, spacing: 2) {
-                                  Text(track.title)
-                                      .font(.system(size: 14, weight: .semibold))
-                                      .lineLimit(1)
-                                  Text(track.artist)
-                                      .font(.system(size: 12))
-                                      .foregroundColor(.gray)
-                                      .lineLimit(1)
-                              }
-
-                              Spacer()
-
-                              Button { player.togglePlay() } label: {
-                                  Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                      .font(.system(size: 22))
-                                      .foregroundColor(.white)
-                                      .frame(width: 44, height: 44)
-                              }
-
-                              Button { player.nextTrack() } label: {
-                                  Image(systemName: "forward.fill")
-                                      .font(.system(size: 18))
-                                      .foregroundColor(.white)
-                                      .frame(width: 44, height: 44)
-                              }
-                          }
-                          .padding(.horizontal, 16)
-                          .padding(.vertical, 8)
+                  VStack(spacing: 0) {
+                      if playerManager.duration > 0 {
+                          ProgressView(value: playerManager.currentTime, total: playerManager.duration)
+                              .progressViewStyle(LinearProgressViewStyle(tint: .accentColor))
+                              .padding(.horizontal)
                       }
-                      .background(
-                          Color(red: 0.11, green: 0.11, blue: 0.12)
-                              .shadow(color: .black.opacity(0.3), radius: 5, y: -2)
-                      )
-                      .contentShape(Rectangle())
-                      .onTapGesture { onTap() }
+
+                      HStack(spacing: 12) {
+                          AsyncImage(url: URL(string: playerManager.currentTrack?.cover ?? "")) { image in
+                              image.resizable().aspectRatio(contentMode: .fill)
+                          } placeholder: {
+                              Rectangle().fill(Color.gray.opacity(0.3))
+                                  .overlay(Image(systemName: "music.note").foregroundColor(.secondary))
+                          }
+                          .frame(width: 44, height: 44)
+                          .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                          VStack(alignment: .leading, spacing: 2) {
+                              Text(playerManager.currentTrack?.title ?? "")
+                                  .font(.subheadline)
+                                  .fontWeight(.medium)
+                                  .lineLimit(1)
+                              Text(playerManager.currentTrack?.artist ?? "")
+                                  .font(.caption)
+                                  .foregroundColor(.secondary)
+                                  .lineLimit(1)
+                          }
+
+                          Spacer()
+
+                          Button {
+                              playerManager.togglePlay()
+                          } label: {
+                              Image(systemName: playerManager.isPlaying ? "pause.fill" : "play.fill")
+                                  .font(.title2)
+                                  .frame(width: 44, height: 44)
+                          }
+
+                          Button {
+                              playerManager.nextTrack()
+                          } label: {
+                              Image(systemName: "forward.fill")
+                                  .font(.title3)
+                                  .frame(width: 44, height: 44)
+                          }
+                      }
+                      .padding(.horizontal)
+                      .padding(.vertical, 8)
+                      .background(Color(.systemBackground))
                   }
               }
           }
           XEOF
 
-          # ============================================================
-          # 12. FULL PLAYER VIEW
-          # ============================================================
           cat > App/Sources/FullPlayerView.swift << 'XEOF'
           import SwiftUI
-          import UIKit
 
           struct FullPlayerView: View {
-              @EnvironmentObject var player: PlayerManager
-              @EnvironmentObject var cache: CacheManager
+              @EnvironmentObject var playerManager: PlayerManager
               @Environment(\.dismiss) private var dismiss
-              @State private var dragOffset: CGFloat = 0
-              @State private var seekValue: Double = 0
-              @State private var isSeeking: Bool = false
-              @State private var showPlaylistPicker: Bool = false
-              @State private var showEqualizer: Bool = false
-              @State private var playlists: [Playlist] = []
+
+              @State private var showEQ = false
 
               var body: some View {
                   ZStack {
-                      Color.black.ignoresSafeArea()
+                      LinearGradient(
+                          colors: [Color.purple.opacity(0.3), Color.black],
+                          startPoint: .top,
+                          endPoint: .bottom
+                      )
+                      .ignoresSafeArea()
 
-                      if let track = player.currentTrack {
-                          VStack(spacing: 0) {
-                              // Drag handle
-                              Capsule()
-                                  .fill(Color.gray.opacity(0.5))
-                                  .frame(width: 40, height: 5)
-                                  .padding(.top, 12)
-                                  .padding(.bottom, 6)
-
-                              // Header
-                              HStack {
-                                  Button { dismiss() } label: {
-                                      Image(systemName: "chevron.down")
-                                          .font(.system(size: 18, weight: .semibold))
-                                          .foregroundColor(.gray)
-                                          .frame(width: 44, height: 44)
-                                  }
-                                  Spacer()
-                                  Text(player.isVKMixPlaying ? "VK МИКС" : "СЕЙЧАС ИГРАЕТ")
-                                      .font(.system(size: 12, weight: .bold))
-                                      .foregroundColor(player.isVKMixPlaying ? .purple : .gray)
-                                      .tracking(1.5)
-                                  Spacer()
-                                  
-                                  // Кнопка Эквалайзера
-                                  Button { showEqualizer = true } label: {
-                                      Image(systemName: "slider.horizontal.3")
-                                          .font(.system(size: 18, weight: .semibold))
-                                          .foregroundColor(.gray)
-                                          .frame(width: 44, height: 44)
-                                  }
-                              }
-                              .padding(.horizontal, 16)
-
+                      VStack(spacing: 0) {
+                          // Close button
+                          HStack {
                               Spacer()
-
-                              // Cover art
-                              let screenW = UIScreen.main.bounds.width
-                              AsyncImage(url: URL(string: track.cover)) { phase in
-                                  switch phase {
-                                  case .success(let img):
-                                      img.resizable().aspectRatio(contentMode: .fill)
-                                  default:
-                                      Color.gray.opacity(0.2)
-                                          .overlay(
-                                              Image(systemName: "music.note")
-                                                  .font(.system(size: 50))
-                                                  .foregroundColor(.gray)
-                                          )
-                                  }
+                              Button {
+                                  dismiss()
+                              } label: {
+                                  Image(systemName: "chevron.down")
+                                      .font(.title2)
+                                      .foregroundColor(.white)
                               }
-                              .frame(width: screenW - 60, height: screenW - 60)
-                              .clipped()
-                              .cornerRadius(16)
-                              .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
-                              .scaleEffect(player.isPlaying ? 1.0 : 0.85)
-                              .animation(.spring(response: 0.5, dampingFraction: 0.7), value: player.isPlaying)
-
                               Spacer()
-
-                              // Track info + actions
-                              HStack(alignment: .center) {
-                                  VStack(alignment: .leading, spacing: 6) {
-                                      Text(track.title)
-                                          .font(.system(size: 22, weight: .bold))
-                                          .lineLimit(1)
-                                          
-                                      // Кликабельный исполнитель - поиск
-                                      Button {
-                                          player.injectedSearchQuery = track.artist
-                                          player.activeTab = 2
-                                          player.triggerSearch = true
-                                          dismiss()
-                                      } label: {
-                                          HStack(spacing: 4) {
-                                              Text(track.artist)
-                                                  .font(.system(size: 17))
-                                                  .foregroundColor(.blue)
-                                                  .lineLimit(1)
-                                              Image(systemName: "magnifyingglass")
-                                                  .font(.system(size: 12))
-                                                  .foregroundColor(.blue.opacity(0.7))
-                                          }
-                                      }
-                                  }
-                                  Spacer()
-                                  
-                                  HStack(spacing: 20) {
-                                      Button(action: {
-                                          Task {
-                                              playlists = (try? await APIService.shared.fetchPlaylists()) ?? []
-                                              showPlaylistPicker = true
-                                          }
-                                      }) {
-                                          Image(systemName: "plus.circle")
-                                              .font(.system(size: 24))
-                                              .foregroundColor(.gray)
-                                      }
-                                      
-                                      let isAdded = cache.myMusicIDs.contains(track.uniqueKey)
-                                      Button(action: { toggleLike(for: track, isAdded: isAdded) }) {
-                                          Image(systemName: isAdded ? "heart.fill" : "heart")
-                                              .font(.system(size: 24))
-                                              .foregroundColor(isAdded ? .white : .gray)
-                                      }
-                                  }
-                              }
-                              .padding(.horizontal, 30)
-                              .padding(.bottom, 20)
-
-                              // Progress slider
-                              VStack(spacing: 8) {
-                                  Slider(
-                                      value: Binding<Double>(
-                                          get: {
-                                              if isSeeking { return seekValue }
-                                              if player.duration > 0 { return player.currentTime / player.duration }
-                                              return 0
-                                          },
-                                          set: { val in
-                                              isSeeking = true
-                                              seekValue = val
-                                          }
-                                      ),
-                                      in: 0...1,
-                                      onEditingChanged: { editing in
-                                          if !editing {
-                                              player.seek(to: seekValue)
-                                              isSeeking = false
-                                          }
-                                      }
-                                  )
-                                  .accentColor(.white)
-
-                                  HStack {
-                                      Text(formatTime(player.currentTime))
-                                          .font(.system(size: 12, design: .monospaced))
-                                          .foregroundColor(.gray)
-                                      Spacer()
-                                      Text(formatTime(player.duration))
-                                          .font(.system(size: 12, design: .monospaced))
-                                          .foregroundColor(.gray)
-                                  }
-                              }
-                              .padding(.horizontal, 30)
-                              .padding(.bottom, 20)
-
-                              // Controls
-                              HStack(spacing: 0) {
-                                  Button { player.cyclePlayMode() } label: {
-                                      Image(systemName: playModeIcon)
-                                          .font(.system(size: 20))
-                                          .foregroundColor(player.playMode == .normal ? .gray : .blue)
-                                          .frame(width: 44, height: 44)
-                                  }
-
-                                  Spacer()
-
-                                  Button { player.prevTrack() } label: {
-                                      Image(systemName: "backward.fill")
-                                          .font(.system(size: 30))
-                                          .foregroundColor(.white)
-                                          .frame(width: 50, height: 50)
-                                  }
-
-                                  Button { player.togglePlay() } label: {
-                                      Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                          .font(.system(size: 65))
-                                          .foregroundColor(.white)
-                                          .frame(width: 75, height: 75)
-                                  }
-                                  .padding(.horizontal, 20)
-
-                                  Button { player.nextTrack() } label: {
-                                      Image(systemName: "forward.fill")
-                                          .font(.system(size: 30))
-                                          .foregroundColor(.white)
-                                          .frame(width: 50, height: 50)
-                                  }
-
-                                  Spacer()
-
-                                  Color.clear.frame(width: 44, height: 44)
-                              }
-                              .padding(.horizontal, 20)
-                              .padding(.bottom, 40)
                           }
+                          .padding(.top, 16)
+
+                          Spacer()
+
+                          // Cover art
+                          AsyncImage(url: URL(string: playerManager.currentTrack?.cover ?? "")) { image in
+                              image.resizable().aspectRatio(contentMode: .fit)
+                          } placeholder: {
+                              Rectangle().fill(Color.gray.opacity(0.3))
+                                  .overlay(Image(systemName: "music.note").font(.system(size: 60)).foregroundColor(.secondary))
+                          }
+                          .frame(width: 280, height: 280)
+                          .clipShape(RoundedRectangle(cornerRadius: 16))
+                          .shadow(color: .black.opacity(0.3), radius: 20, y: 10)
+
+                          Spacer().frame(height: 32)
+
+                          // Track info
+                          VStack(spacing: 6) {
+                              Text(playerManager.currentTrack?.title ?? "")
+                                  .font(.title2)
+                                  .fontWeight(.bold)
+                                  .foregroundColor(.white)
+                                  .lineLimit(1)
+                              Text(playerManager.currentTrack?.artist ?? "")
+                                  .font(.body)
+                                  .foregroundColor(.white.opacity(0.7))
+                                  .lineLimit(1)
+                          }
+
+                          Spacer().frame(height: 32)
+
+                          // Progress bar
+                          VStack(spacing: 8) {
+                              Slider(value: Binding(
+                                  get: { playerManager.duration > 0 ? playerManager.currentTime / playerManager.duration : 0 },
+                                  set: { playerManager.seek(to: $0) }
+                              ))
+                              .tint(.white)
+                              .padding(.horizontal, 24)
+
+                              HStack {
+                                  Text(formatTime(playerManager.currentTime))
+                                      .font(.caption)
+                                      .foregroundColor(.white.opacity(0.7))
+                                  Spacer()
+                                  Text(formatTime(playerManager.duration))
+                                      .font(.caption)
+                                      .foregroundColor(.white.opacity(0.7))
+                              }
+                              .padding(.horizontal, 28)
+                          }
+
+                          Spacer().frame(height: 24)
+
+                          // Controls
+                          HStack(spacing: 0) {
+                              Button {
+                                  playerManager.cyclePlayMode()
+                              } label: {
+                                  Image(systemName: playModeIcon)
+                                      .font(.title3)
+                                      .foregroundColor(playModeColor)
+                                      .frame(width: 50, height: 50)
+                              }
+
+                              Spacer()
+
+                              Button {
+                                  playerManager.prevTrack()
+                              } label: {
+                                  Image(systemName: "backward.fill")
+                                      .font(.title)
+                                      .foregroundColor(.white)
+                                      .frame(width: 50, height: 50)
+                              }
+
+                              Spacer()
+
+                              Button {
+                                  playerManager.togglePlay()
+                              } label: {
+                                  Image(systemName: playerManager.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                      .font(.system(size: 64))
+                                      .foregroundColor(.white)
+                              }
+
+                              Spacer()
+
+                              Button {
+                                  playerManager.nextTrack()
+                              } label: {
+                                  Image(systemName: "forward.fill")
+                                      .font(.title)
+                                      .foregroundColor(.white)
+                                      .frame(width: 50, height: 50)
+                              }
+
+                              Spacer()
+
+                              Button {
+                                  showEQ.toggle()
+                              } label: {
+                                  Image(systemName: "slider.horizontal.3")
+                                      .font(.title3)
+                                      .foregroundColor(.white)
+                                      .frame(width: 50, height: 50)
+                              }
+                          }
+                          .padding(.horizontal, 24)
+
+                          Spacer().frame(height: 24)
+
+                          // EQ Panel
+                          if showEQ {
+                              EQView()
+                                  .padding(.horizontal, 24)
+                                  .transition(.move(edge: .bottom).combined(with: .opacity))
+                          }
+
+                          Spacer().frame(height: 32)
                       }
                   }
-                  .offset(y: dragOffset)
-                  .gesture(
-                      DragGesture(minimumDistance: 30)
-                          .onChanged { value in
-                              if value.translation.height > 0 {
-                                  dragOffset = value.translation.height
-                              }
-                          }
-                          .onEnded { value in
-                              if value.translation.height > 150 || value.predictedEndTranslation.height > 400 {
-                                  dismiss()
-                              } else {
-                                  withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                                      dragOffset = 0
-                                  }
-                              }
-                          }
-                  )
-                  .animation(.interactiveSpring(), value: dragOffset)
-                  .sheet(isPresented: $showPlaylistPicker) {
-                      PlaylistPickerSheet(track: player.currentTrack, playlists: $playlists, isPresented: $showPlaylistPicker, onComplete: { _ in })
-                  }
-                  .sheet(isPresented: $showEqualizer) {
-                      EqualizerSettingsView().environmentObject(player)
-                  }
+                  .preferredColorScheme(.dark)
               }
 
               private var playModeIcon: String {
-                  switch player.playMode {
-                  case .normal: return "list.bullet"
+                  switch playerManager.playMode {
+                  case .normal: return "arrow.right.arrow.left"
                   case .shuffle: return "shuffle"
                   case .repeatOne: return "repeat.1"
                   }
               }
-              
-              private func toggleLike(for track: Track, isAdded: Bool) {
-                  Task {
-                      if isAdded {
-                          let success = await APIService.shared.deleteTrack(id: track.id, ownerId: track.owner_id)
-                          if success { cache.removeFromMyMusic(track: track) }
-                      } else {
-                          let success = await APIService.shared.addTrack(id: track.id, ownerId: track.owner_id)
-                          if success { cache.addToMyMusic(track: track) }
-                      }
-                  }
+
+              private var playModeColor: Color {
+                  playerManager.playMode == .normal ? .white.opacity(0.7) : .green
               }
 
-              private func formatTime(_ seconds: Double) -> String {
-                  guard !seconds.isNaN, seconds >= 0 else { return "0:00" }
-                  let m = Int(seconds) / 60
-                  let s = Int(seconds) % 60
-                  return "\(m):\(String(format: "%02d", s))"
+              private func formatTime(_ time: Double) -> String {
+                  guard time.isFinite && time >= 0 else { return "0:00" }
+                  let minutes = Int(time) / 60
+                  let seconds = Int(time) % 60
+                  return String(format: "%d:%02d", minutes, seconds)
+              }
+          }
+
+          struct EQView: View {
+              @EnvironmentObject var playerManager: PlayerManager
+              private let bandLabels = ["60", "230", "910", "3.6K", "14K"]
+
+              var body: some View {
+                  VStack(spacing: 12) {
+                      Text("Эквалайзер")
+                          .font(.headline)
+                          .foregroundColor(.white)
+
+                      HStack(spacing: 16) {
+                          ForEach(0..<5, id: \.self) { i in
+                              VStack(spacing: 8) {
+                                  Text("+24")
+                                      .font(.caption2)
+                                      .foregroundColor(.white.opacity(0.5))
+
+                                  Slider(value: Binding(
+                                      get: { playerManager.eqBands[i] },
+                                      set: { playerManager.updateEQ(bandIndex: i, gain: $0) }
+                                  ), in: -24...24)
+                                  .tint(.white)
+                                  .rotationEffect(.degrees(-90))
+                                  .frame(height: 100)
+
+                                  Text("-24")
+                                      .font(.caption2)
+                                      .foregroundColor(.white.opacity(0.5))
+
+                                  Text(bandLabels[i])
+                                      .font(.caption2)
+                                      .foregroundColor(.white.opacity(0.7))
+                              }
+                          }
+                      }
+                  }
+                  .padding()
+                  .background(Color.white.opacity(0.1))
+                  .cornerRadius(12)
               }
           }
           XEOF
 
-          # ============================================================
-          # 13. SHARED COMPONENTS
-          # ============================================================
           cat > App/Sources/Components.swift << 'XEOF'
           import SwiftUI
 
-          // MARK: - Track Row
-
           struct TrackRow: View {
               let track: Track
-              let isPlaying: Bool
-              let isCached: Bool
+              let onTap: () -> Void
+              @EnvironmentObject var playerManager: PlayerManager
 
               var body: some View {
-                  HStack(spacing: 14) {
-                      CoverImageView(urlString: track.cover, size: 52)
-                          .cornerRadius(8)
+                  HStack(spacing: 12) {
+                      AsyncImage(url: URL(string: track.cover)) { image in
+                          image.resizable().aspectRatio(contentMode: .fill)
+                      } placeholder: {
+                          Rectangle().fill(Color.gray.opacity(0.3))
+                              .overlay(Image(systemName: "music.note").foregroundColor(.secondary))
+                      }
+                      .frame(width: 48, height: 48)
+                      .clipShape(RoundedRectangle(cornerRadius: 6))
 
-                      VStack(alignment: .leading, spacing: 4) {
-                          HStack(spacing: 4) {
-                              Text(track.title)
-                                  .font(.system(size: 16, weight: .semibold))
-                                  .foregroundColor(isPlaying ? .blue : .white)
-                                  .lineLimit(1)
-
-                              if isCached {
-                                  Image(systemName: "checkmark.circle.fill")
-                                      .font(.system(size: 11))
-                                      .foregroundColor(.green)
-                              }
-                          }
-
+                      VStack(alignment: .leading, spacing: 3) {
+                          Text(track.title)
+                              .font(.body)
+                              .lineLimit(1)
+                              .foregroundColor(playerManager.currentTrack?.id == track.id ? .accentColor : .primary)
                           Text(track.artist)
-                              .font(.system(size: 14))
-                              .foregroundColor(.gray)
+                              .font(.subheadline)
+                              .foregroundColor(.secondary)
                               .lineLimit(1)
                       }
 
                       Spacer()
 
-                      if isPlaying {
-                          EqualizerView()
+                      if playerManager.currentTrack?.id == track.id && playerManager.isPlaying {
+                          Image(systemName: "waveform")
+                              .foregroundColor(.accentColor)
+                              .font(.caption)
                       }
+
+                      Text(formatDuration(track.duration))
+                          .font(.caption)
+                          .foregroundColor(.secondary)
                   }
-                  .padding(.vertical, 6)
+                  .contentShape(Rectangle())
+                  .onTapGesture { onTap() }
+              }
+
+              private func formatDuration(_ seconds: Int) -> String {
+                  let minutes = seconds / 60
+                  let secs = seconds % 60
+                  return String(format: "%d:%02d", minutes, secs)
               }
           }
-          
-          // MARK: - Playlist Picker Sheet Shared
 
-          struct PlaylistPickerSheet: View {
-              let track: Track?
-              @Binding var playlists: [Playlist]
-              @Binding var isPresented: Bool
-              var onComplete: (String) -> Void
-              
+          struct LoadingView: View {
+              var message: String = "Загрузка..."
+
               var body: some View {
-                  NavigationView {
-                      List(playlists) { playlist in
-                          Button {
-                              guard let track = track else { return }
-                              Task {
-                                  await APIService.shared.addToPlaylist(
-                                      audioId: track.id,
-                                      audioOwnerId: track.owner_id,
-                                      playlistId: playlist.id,
-                                      playlistOwnerId: playlist.owner_id
-                                  )
-                                  isPresented = false
-                                  onComplete("Добавлено в \(playlist.title)")
-                              }
-                          } label: {
-                              HStack(spacing: 12) {
-                                  CoverImageView(urlString: playlist.cover, size: 44)
-                                  Text(playlist.title).foregroundColor(.white)
-                              }
-                          }
-                          .listRowBackground(Color(UIColor.secondarySystemBackground))
-                      }
-                      .listStyle(.insetGrouped)
-                      .navigationTitle("В плейлист")
-                      .navigationBarTitleDisplayMode(.inline)
-                      .toolbar {
-                          ToolbarItem(placement: .cancellationAction) {
-                              Button("Отмена") { isPresented = false }
-                          }
-                      }
+                  VStack(spacing: 12) {
+                      ProgressView()
+                      Text(message)
+                          .font(.subheadline)
+                          .foregroundColor(.secondary)
                   }
               }
           }
 
-          // MARK: - REAL EQUALIZER UI
-          
-          struct EqualizerSettingsView: View {
-              @EnvironmentObject var player: PlayerManager
-              @Environment(\.dismiss) private var dismiss
-              let freqs = ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"]
+          struct ErrorBanner: View {
+              let message: String
+              let onRetry: () -> Void
 
               var body: some View {
-                  NavigationView {
-                      VStack(spacing: 40) {
-                          Text("Настройка частот (dB)")
-                              .font(.headline)
-                              .foregroundColor(.gray)
-
-                          HStack(spacing: 25) {
-                              ForEach(0..<5, id: \.self) { i in
-                                  VStack(spacing: 15) {
-                                      GeometryReader { geo in
-                                          Slider(value: Binding(
-                                              get: { Double(player.eqBands[i]) },
-                                              set: { player.updateEQ(bandIndex: i, gain: Float($0)) }
-                                          ), in: -24...24)
-                                          .rotationEffect(.degrees(-90), anchor: .center)
-                                          .frame(width: geo.size.height, height: geo.size.width)
-                                          .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                                          .accentColor(.blue)
-                                      }
-                                      .frame(width: 30, height: 220)
-
-                                      Text(freqs[i])
-                                          .font(.caption2)
-                                          .foregroundColor(.gray)
-                                          
-                                      Text(String(format: "%+.1f", player.eqBands[i]))
-                                          .font(.caption2)
-                                          .foregroundColor(.white)
-                                  }
-                              }
-                          }
-                          
-                          Spacer()
+                  VStack(spacing: 12) {
+                      Image(systemName: "exclamationmark.triangle")
+                          .font(.title)
+                          .foregroundColor(.orange)
+                      Text(message)
+                          .font(.subheadline)
+                          .foregroundColor(.secondary)
+                          .multilineTextAlignment(.center)
+                      Button("Повторить") {
+                          onRetry()
                       }
-                      .padding(.top, 40)
-                      .navigationTitle("Эквалайзер")
-                      .navigationBarTitleDisplayMode(.inline)
-                      .toolbar {
-                          ToolbarItem(placement: .cancellationAction) {
-                              Button("Готово") { dismiss() }
-                          }
-                          ToolbarItem(placement: .primaryAction) {
-                              Button("Сброс") {
-                                  for i in 0..<5 { player.updateEQ(bandIndex: i, gain: 0) }
-                              }
-                          }
-                      }
+                      .buttonStyle(.borderedProminent)
                   }
-                  .preferredColorScheme(.dark)
-              }
-          }
-
-          // MARK: - Cover Image
-
-          struct CoverImageView: View {
-              let urlString: String
-              let size: CGFloat?
-
-              var body: some View {
-                  AsyncImage(url: URL(string: urlString)) { phase in
-                      switch phase {
-                      case .success(let img):
-                          img.resizable().aspectRatio(contentMode: .fill)
-                      default:
-                          Color.gray.opacity(0.2)
-                              .overlay(
-                                  Image(systemName: "music.note")
-                                      .foregroundColor(.gray.opacity(0.5))
-                                      .font(.system(size: size != nil ? min(size! * 0.3, 20) : 16))
-                              )
-                      }
-                  }
-                  .frame(width: size, height: size)
-                  .clipped()
-              }
-          }
-
-          // MARK: - Equalizer Animation
-
-          struct EqualizerView: View {
-              @State private var animating: Bool = false
-
-              private let barsLow: [CGFloat] = [5, 8, 4]
-              private let barsHigh: [CGFloat] = [14, 10, 16]
-
-              var body: some View {
-                  HStack(spacing: 2) {
-                      ForEach(0..<3, id: \.self) { index in
-                          RoundedRectangle(cornerRadius: 1.5)
-                              .fill(Color.blue)
-                              .frame(width: 3, height: animating ? barsHigh[index] : barsLow[index])
-                      }
-                  }
-                  .frame(width: 15, height: 18)
-                  .onAppear {
-                      withAnimation(
-                          Animation.easeInOut(duration: 0.5)
-                              .repeatForever(autoreverses: true)
-                      ) {
-                          animating = true
-                      }
-                  }
+                  .padding()
               }
           }
           XEOF
 
-          echo "✅ All source files generated successfully"
+          echo "✅ All source files generated"
 
       - name: Generate Xcode Project
         run: |
