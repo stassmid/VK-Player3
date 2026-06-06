@@ -533,6 +533,7 @@ jobs:
               // Аудио движок
               private var engine = AVAudioEngine()
               private var playerNode = AVAudioPlayerNode()
+              private var converterNode = AVAudioMixerNode() // Конвертер форматов (ИСПРАВЛЯЕТ ВЫЛЕТЫ)
               private var eqNode = AVAudioUnitEQ(numberOfBands: 5)
               private var audioFile: AVAudioFile?
               
@@ -551,10 +552,18 @@ jobs:
                   registerRemoteCommands()
               }
               
-              // Инициализация Эквалайзера
+              // Инициализация Эквалайзера с миксером для предотвращения вылетов
               private func setupEngine() {
                   engine.attach(playerNode)
+                  engine.attach(converterNode)
                   engine.attach(eqNode)
+                  
+                  // Аппаратный формат устройства, на котором работает engine
+                  let hardwareFormat = engine.outputNode.outputFormat(forBus: 0)
+                  
+                  // Подключаем конвертер к эквалайзеру, а эквалайзер к главному миксеру (всё в аппаратном формате)
+                  engine.connect(converterNode, to: eqNode, format: hardwareFormat)
+                  engine.connect(eqNode, to: engine.mainMixerNode, format: hardwareFormat)
                   
                   let freqs: [Float] = [60, 230, 910, 3600, 14000]
                   for i in 0..<5 {
@@ -565,8 +574,6 @@ jobs:
                       band.gain = eqBands[i]
                       band.bypass = false
                   }
-                  
-                  // Соединения будут настроены во время воспроизведения в соответствии с форматом файла
               }
               
               func updateEQ(bandIndex: Int, gain: Float) {
@@ -642,7 +649,9 @@ jobs:
 
               func seek(to fraction: Double) {
                   guard duration > 0, let file = audioFile else { return }
-                  let time = fraction * duration
+                  
+                  // Защита от перемотки за границы файла
+                  let time = max(0, min(fraction * duration, duration - 0.5))
                   seekTimeOffset = time
                   
                   let sampleRate = file.processingFormat.sampleRate
@@ -731,23 +740,26 @@ jobs:
                       self.audioFile = file
                       self.duration = Double(file.length) / file.processingFormat.sampleRate
                       
+                      playerNode.stop()
                       engine.stop()
-                      engine.disconnectNodeInput(eqNode)
-                      engine.disconnectNodeInput(engine.mainMixerNode)
                       
-                      engine.connect(playerNode, to: eqNode, format: file.processingFormat)
-                      engine.connect(eqNode, to: engine.mainMixerNode, format: file.processingFormat)
+                      // Безопасное переподключение плеера к конвертеру с родным форматом файла
+                      engine.disconnectNodeOutput(playerNode)
+                      engine.connect(playerNode, to: converterNode, format: file.processingFormat)
                       
+                      engine.prepare()
                       try engine.start()
                       
                       playerNode.scheduleFile(file, at: nil)
                       playerNode.play()
-                      isPlaying = true
                       
-                      startTimer()
-                      updateNowPlayingInfo()
+                      DispatchQueue.main.async {
+                          self.isPlaying = true
+                          self.startTimer()
+                          self.updateNowPlayingInfo()
+                      }
                   } catch {
-                      print("AVAudioEngine error: \(error)")
+                      print("AVAudioEngine start error: \(error)")
                   }
               }
               
