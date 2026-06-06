@@ -512,12 +512,12 @@ jobs:
               @Published var searchHistory: [String] = []
               @Published var isVKMixPlaying: Bool = false
               
-              // Для навигации
+              // Навигация
               @Published var activeTab: Int = 0
               @Published var injectedSearchQuery: String = ""
               @Published var triggerSearch: Bool = false
 
-              // ЭКВАЛАЙЗЕР
+              // Эквалайзер
               @Published var eqBands: [Float] = [0, 0, 0, 0, 0] // 5 bands (Gain -24 to 24)
 
               enum PlayMode: Int {
@@ -530,50 +530,37 @@ jobs:
               private var originalQueue: [Track] = []
               var currentIndex: Int = 0
               
-              // Аудио движок
+              // Аудио компоненты (графы пересобираются динамически для избежания крашей)
               private var engine = AVAudioEngine()
               private var playerNode = AVAudioPlayerNode()
-              private var converterNode = AVAudioMixerNode() // Конвертер форматов (ИСПРАВЛЯЕТ ВЫЛЕТЫ)
+              private var mixerNode = AVAudioMixerNode() // Безопасный конвертер
               private var eqNode = AVAudioUnitEQ(numberOfBands: 5)
               private var audioFile: AVAudioFile?
               
-              // Таймер для прогресса (т.к. AVAudioPlayerNode не имеет встроенных обзерверов как AVPlayer)
               private var timer: Timer?
               private var seekTimeOffset: Double = 0
               private var downloadTask: Task<Void, Never>?
-              
               private var commandsRegistered: Bool = false
 
               init() {
                   loadRecentlyPlayed()
                   loadSearchHistory()
-                  loadEQSettings()
-                  setupEngine()
-                  registerRemoteCommands()
-              }
-              
-              // Инициализация Эквалайзера с миксером для предотвращения вылетов
-              private func setupEngine() {
+                  
                   engine.attach(playerNode)
-                  engine.attach(converterNode)
+                  engine.attach(mixerNode)
                   engine.attach(eqNode)
-                  
-                  // Аппаратный формат устройства, на котором работает engine
-                  let hardwareFormat = engine.outputNode.outputFormat(forBus: 0)
-                  
-                  // Подключаем конвертер к эквалайзеру, а эквалайзер к главному миксеру (всё в аппаратном формате)
-                  engine.connect(converterNode, to: eqNode, format: hardwareFormat)
-                  engine.connect(eqNode, to: engine.mainMixerNode, format: hardwareFormat)
                   
                   let freqs: [Float] = [60, 230, 910, 3600, 14000]
                   for i in 0..<5 {
                       let band = eqNode.bands[i]
                       band.filterType = .parametric
                       band.frequency = freqs[i]
-                      band.bandwidth = 1.0 // Octaves
-                      band.gain = eqBands[i]
+                      band.bandwidth = 1.0
                       band.bypass = false
                   }
+                  
+                  loadEQSettings()
+                  registerRemoteCommands()
               }
               
               func updateEQ(bandIndex: Int, gain: Float) {
@@ -585,6 +572,9 @@ jobs:
               private func loadEQSettings() {
                   if let savedBands = UserDefaults.standard.array(forKey: "eqBands") as? [Float], savedBands.count == 5 {
                       eqBands = savedBands
+                      for i in 0..<5 {
+                          eqNode.bands[i].gain = savedBands[i]
+                      }
                   }
               }
 
@@ -650,7 +640,6 @@ jobs:
               func seek(to fraction: Double) {
                   guard duration > 0, let file = audioFile else { return }
                   
-                  // Защита от перемотки за границы файла
                   let time = max(0, min(fraction * duration, duration - 0.5))
                   seekTimeOffset = time
                   
@@ -698,7 +687,11 @@ jobs:
                   duration = 0
                   seekTimeOffset = 0
                   
+                  // Полная остановка и освобождение старого файла для предотвращения крашей
                   playerNode.stop()
+                  engine.stop()
+                  audioFile = nil 
+                  
                   timer?.invalidate()
                   downloadTask?.cancel()
 
@@ -709,20 +702,28 @@ jobs:
                   if fm.fileExists(atPath: localFile.path) {
                       startEngine(url: localFile)
                   } else {
-                      // Скачиваем во временную папку для работы AVAudioEngine
                       downloadTask = Task {
                           guard let remoteURL = URL(string: track.url) else { return }
                           do {
                               let (tempURL, _) = try await URLSession.shared.download(from: remoteURL)
-                              let dest = fm.temporaryDirectory.appendingPathComponent(track.uniqueKey + ".mp3")
-                              if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                              
+                              // Уникальное имя временного файла, чтобы избежать блокировки (Crash fix)
+                              let safeTempName = "\(track.uniqueKey)_\(UUID().uuidString).mp3"
+                              let dest = fm.temporaryDirectory.appendingPathComponent(safeTempName)
+                              
                               try fm.moveItem(at: tempURL, to: dest)
                               
                               if !Task.isCancelled {
-                                  await MainActor.run { self.startEngine(url: dest) }
+                                  await MainActor.run { 
+                                      // Проверяем, что юзер не успел переключить трек, пока мы качали
+                                      if self.currentTrack == track {
+                                          self.startEngine(url: dest) 
+                                      }
+                                  }
                               }
                           } catch {
                               print("Playback download error: \(error)")
+                              DispatchQueue.main.async { self.nextTrack() }
                           }
                       }
                   }
@@ -740,12 +741,23 @@ jobs:
                       self.audioFile = file
                       self.duration = Double(file.length) / file.processingFormat.sampleRate
                       
-                      playerNode.stop()
                       engine.stop()
                       
-                      // Безопасное переподключение плеера к конвертеру с родным форматом файла
+                      // Полный сброс графа для предотвращения format mismatch
+                      engine.reset()
                       engine.disconnectNodeOutput(playerNode)
-                      engine.connect(playerNode, to: converterNode, format: file.processingFormat)
+                      engine.disconnectNodeOutput(mixerNode)
+                      engine.disconnectNodeOutput(eqNode)
+                      
+                      let fileFormat = file.processingFormat
+                      
+                      // Создаем гарантированно совместимый стерео формат
+                      let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: fileFormat.sampleRate, channels: 2) ?? fileFormat
+                      
+                      // Безопасная цепь: Player(родной формат) -> Mixer(конвертирует в стерео) -> EQ(стерео) -> MainMixer
+                      engine.connect(playerNode, to: mixerNode, format: fileFormat)
+                      engine.connect(mixerNode, to: eqNode, format: stereoFormat)
+                      engine.connect(eqNode, to: engine.mainMixerNode, format: stereoFormat)
                       
                       engine.prepare()
                       try engine.start()
@@ -760,6 +772,8 @@ jobs:
                       }
                   } catch {
                       print("AVAudioEngine start error: \(error)")
+                      // Если файл поврежден, автоматически переключаем на следующий
+                      DispatchQueue.main.async { self.nextTrack() }
                   }
               }
               
